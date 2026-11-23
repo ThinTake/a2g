@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "debounceMs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "deliveryMode": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "patterns": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "patterns"
+  ],
+  "title": "EventsSubscribeParams",
+  "type": "object"
+}

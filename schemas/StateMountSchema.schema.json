@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "description": {
+      "type": "string"
+    },
+    "initialSnapshot": true,
+    "name": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "schema": true,
+    "uri": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "uri",
+    "description",
+    "schema",
+    "revision",
+    "initialSnapshot"
+  ],
+  "title": "StateMountSchema",
+  "type": "object"
+}

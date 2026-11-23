@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "revision": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "snapshot": true,
+    "uri": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "uri",
+    "revision",
+    "snapshot"
+  ],
+  "title": "StateReadResult",
+  "type": "object"
+}

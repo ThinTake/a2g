@@ -5,14 +5,14 @@ A high-level build order to track implementation progress from MVP to full v0.2.
 ---
 
 ## Phase 1: Protocol & Core Broker (`abusd`)
-- [ ] Shared protocol definitions and core data schemas
-- [ ] Local IPC server and session registration lifecycle
-- [ ] App and instance registry (including focused-window resolution)
-- [ ] Dynamic view-scoped capability patching (tools, states, events)
-- [ ] Tool invocation routing with per-instance serialization
-- [ ] Broker state cache, incremental state updates, and full resync
-- [ ] Strict LIFO undo tracking and rollback routing
-- [ ] Northbound MCP bridge with the 6 core meta-tools
+- [x] Shared protocol definitions and core data schemas
+- [x] Local IPC server and session registration lifecycle
+- [x] App and instance registry (including focused-window resolution)
+- [x] Dynamic view-scoped capability patching (tools, states, events)
+- [x] Tool invocation routing with per-instance serialization
+- [x] Broker state cache, incremental state updates, and full resync
+- [x] Strict LIFO undo tracking and rollback routing
+- [x] Northbound MCP bridge with the 6 core meta-tools
 
 ## Phase 2: Developer CLI (`abus`)
 - [ ] List connected application instances and status

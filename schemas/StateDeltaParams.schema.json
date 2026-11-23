@@ -1,0 +1,75 @@
+{
+  "$defs": {
+    "Rfc6902PatchOperation": {
+      "description": "RFC 6902 patch operation (§4). Re-exported from `json-patch` semantics.",
+      "properties": {
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "op": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "value": true
+      },
+      "required": [
+        "op",
+        "path"
+      ],
+      "type": "object"
+    },
+    "StateDeltaOrigin": {
+      "enum": [
+        "human",
+        "agent",
+        "system"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "baseRevision": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "origin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StateDeltaOrigin"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "patch": {
+      "items": {
+        "$ref": "#/$defs/Rfc6902PatchOperation"
+      },
+      "type": "array"
+    },
+    "revision": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "uri": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "uri",
+    "baseRevision",
+    "revision",
+    "patch"
+  ],
+  "title": "StateDeltaParams",
+  "type": "object"
+}

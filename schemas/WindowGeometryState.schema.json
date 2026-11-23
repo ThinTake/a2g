@@ -1,0 +1,145 @@
+{
+  "$defs": {
+    "LogicalRect": {
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "MinMaxSize": {
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "SnapZone": {
+      "enum": [
+        "left-half",
+        "right-half",
+        "top-half",
+        "bottom-half",
+        "top-left",
+        "top-right",
+        "bottom-left",
+        "bottom-right",
+        "center-80",
+        "center-60"
+      ],
+      "type": "string"
+    },
+    "WindowLifecycleState": {
+      "enum": [
+        "normal",
+        "minimized",
+        "maximized",
+        "fullscreen",
+        "pip",
+        "hidden"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "alwaysOnTop": {
+      "type": "boolean"
+    },
+    "bounds": {
+      "$ref": "#/$defs/LogicalRect"
+    },
+    "displayId": {
+      "type": "string"
+    },
+    "focused": {
+      "type": "boolean"
+    },
+    "instanceUri": {
+      "type": "string"
+    },
+    "max_size": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MinMaxSize"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "min_size": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MinMaxSize"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "osWindowHandle": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "snapZone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SnapZone"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "state": {
+      "$ref": "#/$defs/WindowLifecycleState"
+    },
+    "visible": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "instanceUri",
+    "displayId",
+    "state",
+    "focused",
+    "visible",
+    "alwaysOnTop",
+    "bounds"
+  ],
+  "title": "WindowGeometryState",
+  "type": "object"
+}

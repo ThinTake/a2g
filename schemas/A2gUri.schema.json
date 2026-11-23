@@ -1,0 +1,39 @@
+{
+  "$defs": {
+    "A2gNamespace": {
+      "description": "Namespace segment of an `a2g://` URI. Strictly one of the four spec values.\n`*` is only valid in subscription *patterns*, never in a concrete address.",
+      "enum": [
+        "tools",
+        "states",
+        "events",
+        "window"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A parsed concrete `a2g://<app_id>/<instance_id>/<namespace>/<identifier>` URI.",
+  "properties": {
+    "app_id": {
+      "type": "string"
+    },
+    "identifier": {
+      "description": "Dot-separated hierarchical path, e.g. `timeline.split_clip`.",
+      "type": "string"
+    },
+    "instance_id": {
+      "type": "string"
+    },
+    "namespace": {
+      "$ref": "#/$defs/A2gNamespace"
+    }
+  },
+  "required": [
+    "app_id",
+    "instance_id",
+    "namespace",
+    "identifier"
+  ],
+  "title": "A2gUri",
+  "type": "object"
+}

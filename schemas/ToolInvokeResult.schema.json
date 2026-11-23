@@ -1,0 +1,93 @@
+{
+  "$defs": {
+    "Rfc6902PatchOperation": {
+      "description": "RFC 6902 patch operation (§4). Re-exported from `json-patch` semantics.",
+      "properties": {
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "op": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "value": true
+      },
+      "required": [
+        "op",
+        "path"
+      ],
+      "type": "object"
+    },
+    "ToolInvokeStatus": {
+      "enum": [
+        "completed",
+        "accepted"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "actionId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "completionTopic": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "data": true,
+    "durationMs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "jobId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "resolvedInstance": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "stateDelta": {
+      "items": {
+        "$ref": "#/$defs/Rfc6902PatchOperation"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/ToolInvokeStatus"
+    },
+    "undoAvailable": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "title": "ToolInvokeResult",
+  "type": "object"
+}

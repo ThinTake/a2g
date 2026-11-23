@@ -1,0 +1,92 @@
+{
+  "$defs": {
+    "ExecutionContext": {
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "surfacePolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SurfacePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "visualMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VisualMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "agentId"
+      ],
+      "type": "object"
+    },
+    "SurfacePolicy": {
+      "enum": [
+        "ensure_visible",
+        "focus_and_raise",
+        "background"
+      ],
+      "type": "string"
+    },
+    "VisualMode": {
+      "enum": [
+        "telegraph",
+        "fast",
+        "confirm",
+        "step_by_step"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "arguments": true,
+    "executionContext": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExecutionContext"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "expectedStateRevisions": {
+      "additionalProperties": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "target": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "target",
+    "arguments"
+  ],
+  "title": "ToolInvokeParams",
+  "type": "object"
+}

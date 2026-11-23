@@ -1,0 +1,37 @@
+[package]
+name = "abusd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AgentBus broker daemon — multiplexes A2G apps, caches state, debounces events, bridges MCP."
+
+[[bin]]
+name = "abusd"
+path = "src/main.rs"
+
+[dependencies]
+a2g-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+json-patch = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+dashmap = { workspace = true }
+jsonschema = { workspace = true }
+globset = { workspace = true }
+uuid = { workspace = true }
+clap = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+directories = { workspace = true }
+anyhow = { workspace = true }
+futures = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Pipes"] }
+
+[dev-dependencies]
+tokio = { workspace = true }
+serde_json = { workspace = true }
+bytes = { workspace = true }

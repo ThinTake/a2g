@@ -1,0 +1,25 @@
+[package]
+name = "a2g-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure wire types for the Agent-to-GUI Protocol (A2G): URIs, JSON-RPC envelopes, schemas, methods, errors. No async runtime, no OS APIs."
+
+[lib]
+name = "a2g_protocol"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+json-patch = { workspace = true }
+schemars = { workspace = true }
+ts-rs = { workspace = true }
+
+[[bin]]
+name = "generate-artifacts"
+path = "src/bin/generate-artifacts.rs"
+
+[dev-dependencies]
+serde_json = { workspace = true }

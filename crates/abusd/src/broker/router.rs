@@ -1,0 +1,888 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use a2g_protocol::*;
+use tokio::sync::oneshot;
+use tracing::{debug, warn};
+use uuid::Uuid;
+
+use crate::broker::events::Subscription;
+use crate::broker::registry::ConnectedApp;
+use crate::broker::state_cache::{self, ApplyOutcome, StateEntry};
+use crate::broker::undo;
+use crate::broker::{validate_arguments, Broker};
+
+/// Entry point for one NDJSON line from `conn_id`.
+/// Sends zero or more reply lines via the connection's sender.
+pub async fn handle_line(broker: Arc<Broker>, conn_id: String, line: String) {
+    broker
+        .last_seen
+        .insert(conn_id.clone(), std::time::Instant::now());
+    let value: serde_json::Value = match serde_json::from_str(&line) {
+        Ok(v) => v,
+        Err(e) => {
+            warn!("dropping malformed JSON from {conn_id}: {e}");
+            return;
+        }
+    };
+    if value.get("method").is_some() && value.get("id").is_some() {
+        let req: RpcRequest = match serde_json::from_value(value) {
+            Ok(r) => r,
+            Err(e) => {
+                warn!("bad request envelope: {e}");
+                return;
+            }
+        };
+        // Each request gets its own task so one slow invoke never blocks the connection.
+        let b = broker.clone();
+        let c = conn_id.clone();
+        tokio::spawn(async move { handle_request(b, c, req).await });
+    } else if value.get("method").is_some() {
+        let notif: RpcNotification = match serde_json::from_value(value) {
+            Ok(n) => n,
+            Err(e) => {
+                warn!("bad notification envelope: {e}");
+                return;
+            }
+        };
+        handle_notification(broker, conn_id, notif).await;
+    } else if value.get("id").is_some() {
+        let resp: RpcResponse = match serde_json::from_value(value) {
+            Ok(r) => r,
+            Err(e) => {
+                warn!("bad response envelope: {e}");
+                return;
+            }
+        };
+        handle_response(broker, conn_id, resp).await;
+    } else {
+        warn!("dropping envelope with neither method nor id from {conn_id}");
+    }
+}
+
+async fn reply(
+    broker: &Broker,
+    conn_id: &str,
+    id: RpcId,
+    result: Result<serde_json::Value, RpcError>,
+) {
+    let resp = match result {
+        Ok(v) => RpcResponse::ok(id, v),
+        Err(e) => RpcResponse::err(id, e),
+    };
+    if let Ok(line) = serde_json::to_string(&resp) {
+        broker.send_to_conn(conn_id, line).await;
+    }
+}
+
+async fn handle_request(broker: Arc<Broker>, conn_id: String, req: RpcRequest) {
+    let id = req.id.clone();
+    let params = req.params.clone().unwrap_or(serde_json::Value::Null);
+    match req.method.as_str() {
+        "a2g.session.register" => {
+            let parsed: Result<SessionRegisterParams, _> = serde_json::from_value(params);
+            let parsed = match parsed {
+                Ok(p) => p,
+                Err(e) => {
+                    reply(
+                        &broker,
+                        &conn_id,
+                        id,
+                        Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            // Phase 1: trust manifest pid (kernel attestation hardens in Phase 4).
+            let verified_pid = parsed.manifest.pid;
+            let canonical = A2gUri::canonical_instance_of(
+                &parsed.manifest.app_id,
+                &parsed.manifest.instance_id,
+            );
+            let app = ConnectedApp::new(
+                parsed.manifest.clone(),
+                conn_id.clone(),
+                verified_pid,
+                "attested_local".into(),
+            );
+            // Seed state cache from manifest.
+            for s in &parsed.manifest.capabilities.states {
+                broker.states.insert(
+                    s.uri.clone(),
+                    StateEntry {
+                        revision: s.revision,
+                        value: s.initial_snapshot.clone(),
+                        dirty: false,
+                    },
+                );
+            }
+            if parsed.manifest.focused {
+                broker
+                    .focus
+                    .insert(parsed.manifest.app_id.clone(), canonical.clone());
+            }
+            broker.registry.insert(canonical.clone(), app);
+            broker
+                .conn_to_instance
+                .insert(conn_id.clone(), canonical.clone());
+            broker.audit(
+                serde_json::json!({"event": "register", "instance": canonical, "conn": conn_id}),
+            );
+            let result = SessionRegisterResult {
+                registered: true,
+                canonical_instance_uri: canonical,
+                trust_tier: "attested_local".into(),
+                verified_pid,
+                broker_version: "0.2.0".into(),
+            };
+            reply(
+                &broker,
+                &conn_id,
+                id,
+                Ok(serde_json::to_value(result).unwrap()),
+            )
+            .await;
+        }
+        "a2g.tool.invoke" => {
+            let parsed: Result<ToolInvokeParams, _> = serde_json::from_value(params);
+            let parsed = match parsed {
+                Ok(p) => p,
+                Err(e) => {
+                    reply(
+                        &broker,
+                        &conn_id,
+                        id,
+                        Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let out = invoke(&broker, &conn_id, id.clone(), parsed).await;
+            match out {
+                Ok(v) => reply(&broker, &conn_id, id, Ok(v)).await,
+                Err(e) => reply(&broker, &conn_id, id, Err(e)).await,
+            }
+        }
+        "a2g.tool.undo" => {
+            let parsed: Result<ToolUndoParams, _> = serde_json::from_value(params);
+            let parsed = match parsed {
+                Ok(p) => p,
+                Err(e) => {
+                    reply(
+                        &broker,
+                        &conn_id,
+                        id,
+                        Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let out = undo_call(&broker, &conn_id, id.clone(), parsed).await;
+            match out {
+                Ok(v) => reply(&broker, &conn_id, id, Ok(v)).await,
+                Err(e) => reply(&broker, &conn_id, id, Err(e)).await,
+            }
+        }
+        "a2g.state.read" => {
+            let parsed: Result<StateReadParams, _> = serde_json::from_value(params);
+            let parsed = match parsed {
+                Ok(p) => p,
+                Err(e) => {
+                    reply(
+                        &broker,
+                        &conn_id,
+                        id,
+                        Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            match broker.resolve_state_uri(&parsed.uri) {
+                Err(e) => reply(&broker, &conn_id, id, Err(e)).await,
+                Ok(concrete) => match broker.states.get(&concrete) {
+                    Some(entry) => {
+                        let result = StateReadResult {
+                            uri: concrete,
+                            revision: entry.revision,
+                            snapshot: entry.value.clone(),
+                        };
+                        reply(
+                            &broker,
+                            &conn_id,
+                            id,
+                            Ok(serde_json::to_value(result).unwrap()),
+                        )
+                        .await;
+                    }
+                    None => {
+                        reply(
+                            &broker,
+                            &conn_id,
+                            id,
+                            Err(RpcError::element_not_mounted(format!(
+                                "unknown state {concrete}"
+                            ))),
+                        )
+                        .await
+                    }
+                },
+            }
+        }
+        "a2g.events.subscribe" => {
+            let parsed: Result<EventsSubscribeParams, _> = serde_json::from_value(params);
+            let parsed = match parsed {
+                Ok(p) => p,
+                Err(e) => {
+                    reply(
+                        &broker,
+                        &conn_id,
+                        id,
+                        Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let sub_id = format!("sub-{}", &Uuid::new_v4().to_string()[..8]);
+            let debounce_ms = parsed.debounce_ms.unwrap_or(0);
+            broker.subs.insert(
+                sub_id.clone(),
+                Subscription {
+                    id: sub_id.clone(),
+                    patterns: parsed.patterns.clone(),
+                    debounce_ms,
+                    owner_conn: conn_id.clone(),
+                },
+            );
+            broker.sub_buffers.insert(sub_id.clone(), vec![]);
+            broker.sub_timer_active.insert(sub_id.clone(), false);
+            let result = EventsSubscribeResult {
+                subscription_id: sub_id,
+            };
+            reply(
+                &broker,
+                &conn_id,
+                id,
+                Ok(serde_json::to_value(result).unwrap()),
+            )
+            .await;
+        }
+        "a2g.session.ping" => {
+            reply(&broker, &conn_id, id, Ok(serde_json::json!({"ok": true}))).await;
+        }
+        other => {
+            reply(
+                &broker,
+                &conn_id,
+                id,
+                Err(RpcError::new(-32601, format!("unknown method {other}"))),
+            )
+            .await;
+        }
+    }
+}
+
+async fn handle_notification(broker: Arc<Broker>, conn_id: String, notif: RpcNotification) {
+    let params = notif.params.clone().unwrap_or(serde_json::Value::Null);
+    match notif.method.as_str() {
+        "a2g.capabilities.patch" => {
+            let parsed: Result<CapabilitiesPatchParams, _> = serde_json::from_value(params);
+            let Ok(parsed) = parsed else { return };
+            // Find instance: prefer explicit instanceUri, else the app bound to this conn.
+            let canonical = if !parsed.instance_uri.is_empty() {
+                parsed.instance_uri.clone()
+            } else if let Some(v) = broker.conn_to_instance.get(&conn_id) {
+                v.clone()
+            } else {
+                return;
+            };
+            if let Some(mut app) = broker.registry.get_mut(&canonical) {
+                for t in parsed.tools_added {
+                    app.tools.insert(t.name.clone(), t);
+                }
+                for name in parsed.tools_removed {
+                    app.tools.remove(&name);
+                }
+                for s in parsed.states_added {
+                    app.states_meta.insert(s.name.clone(), s.clone());
+                    broker.states.entry(s.uri.clone()).or_insert(StateEntry {
+                        revision: s.revision,
+                        value: s.initial_snapshot.clone(),
+                        dirty: false,
+                    });
+                }
+                for name in parsed.states_removed {
+                    // Remove any state URI ending in /states/<name> for this instance.
+                    let suffix = format!("/states/{name}");
+                    let keys: Vec<String> = broker
+                        .states
+                        .iter()
+                        .filter(|e| e.key().starts_with(&canonical) && e.key().ends_with(&suffix))
+                        .map(|e| e.key().clone())
+                        .collect();
+                    for k in keys {
+                        broker.states.remove(&k);
+                    }
+                    app.states_meta.remove(&name);
+                }
+                for e in parsed.events_added {
+                    app.events_meta.insert(e.topic.clone(), e);
+                }
+                for topic in parsed.events_removed {
+                    app.events_meta.remove(&topic);
+                }
+            }
+        }
+        "a2g.state.delta" => {
+            let parsed: Result<StateDeltaParams, _> = serde_json::from_value(params);
+            let Ok(parsed) = parsed else { return };
+            let Some(mut entry) = broker.states.get_mut(&parsed.uri) else {
+                return;
+            };
+            // Human edits supersede prior agent undo entries on the same instance.
+            let is_human = parsed.origin == Some(StateDeltaOrigin::Human);
+            let canonical = instance_of_state_uri(&parsed.uri);
+            match state_cache::apply_patch(
+                &mut entry,
+                parsed.base_revision,
+                parsed.revision,
+                &parsed.patch,
+            ) {
+                ApplyOutcome::Applied { .. } => {
+                    drop(entry);
+                    if is_human {
+                        if let Some(canonical) = canonical {
+                            if let Some(mut stack) = broker.undo_stacks.get_mut(&canonical) {
+                                undo::supersede_all(&mut stack);
+                            }
+                        }
+                    }
+                }
+                ApplyOutcome::NeedResync { .. } => {
+                    let uri = parsed.uri.clone();
+                    drop(entry);
+                    request_snapshot(&broker, &conn_id, uri).await;
+                }
+            }
+        }
+        "a2g.events.emit" => {
+            let parsed: Result<EventsEmitParams, _> = serde_json::from_value(params);
+            let Ok(parsed) = parsed else { return };
+            // Focus tracking for window.focus_changed (immediate, §10.5).
+            if parsed.topic.ends_with("/events/window.focus_changed") {
+                if let Ok(uri) = parsed.topic.parse::<A2gUri>() {
+                    let canonical = A2gUri::canonical_instance_of(&uri.app_id, &uri.instance_id);
+                    let focused = parsed
+                        .payload
+                        .get("focused")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    if focused {
+                        broker.focus.insert(uri.app_id.clone(), canonical);
+                    }
+                }
+            }
+            // Human-takeover preemption is relayed by the SDK as an error on invoke;
+            // nothing extra to do here for Phase 1.
+            dispatch_emit(broker.clone(), parsed).await;
+        }
+        "a2g.tool.progress" => {
+            let parsed: Result<ToolProgressParams, _> = serde_json::from_value(params);
+            let Ok(parsed) = parsed else { return };
+            // App reports correlation id; map back to the controller's original id.
+            if let Some(pending) = broker.pending_invokes.get(&parsed.request_id) {
+                let fwd = ToolProgressParams {
+                    request_id: pending.original_id.to_string(),
+                    job_id: parsed.job_id.clone(),
+                    progress: parsed.progress,
+                    message: parsed.message.clone(),
+                };
+                if let Ok(line) = serde_json::to_string(&RpcNotification::new(
+                    "a2g.tool.progress",
+                    serde_json::to_value(fwd).unwrap(),
+                )) {
+                    broker.send_to_conn(&pending.controller_conn, line).await;
+                }
+            }
+        }
+        "a2g.tool.cancel" => {
+            // From a controller: requestId is the ORIGINAL id. Map to correlation and forward.
+            let parsed: Result<ToolCancelParams, _> = serde_json::from_value(params);
+            let Ok(parsed) = parsed else { return };
+            let original = parsed.request_id.clone();
+            let target: Option<(String, String)> = broker
+                .pending_invokes
+                .iter()
+                .find(|e| e.value().original_id.to_string() == original)
+                .map(|e| (e.key().clone(), e.value().instance_uri.clone()));
+            if let Some((correlation, instance_uri)) = target {
+                if let Some(app) = broker.registry.get(&instance_uri) {
+                    let fwd = ToolCancelParams {
+                        request_id: correlation,
+                        job_id: parsed.job_id.clone(),
+                        reason: parsed.reason.clone(),
+                    };
+                    if let Ok(line) = serde_json::to_string(&RpcNotification::new(
+                        "a2g.tool.cancel",
+                        serde_json::to_value(fwd).unwrap(),
+                    )) {
+                        broker.send_to_conn(&app.conn_id, line).await;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn handle_response(broker: Arc<Broker>, conn_id: String, resp: RpcResponse) {
+    let key = resp.id.to_string();
+    // 1. Pending tool invoke / undo (app answering the broker).
+    // When a `responder` oneshot is present, the awaiting `invoke()`/`undo_call()`
+    // task owns the reply to the controller — we only wake it (single reply).
+    // Direct forwarding is only for responder-less entries (should not occur for
+    // invoke/undo in Phase 1, kept defensively).
+    if let Some((_, pending)) = broker.pending_invokes.remove(&key) {
+        if let Some(err) = resp.error.clone() {
+            if let Some(tx) = pending.responder {
+                let _ = tx.send(Err(err));
+            } else {
+                let out = RpcResponse {
+                    jsonrpc: "2.0".into(),
+                    id: pending.original_id,
+                    result: None,
+                    error: resp.error.clone(),
+                };
+                if let Ok(line) = serde_json::to_string(&out) {
+                    broker.send_to_conn(&pending.controller_conn, line).await;
+                }
+            }
+            return;
+        }
+        if let Some(result) = resp.result.clone() {
+            // Feed stateDelta into the cache when present.
+            if let Ok(invoke_result) = serde_json::from_value::<ToolInvokeResult>(result.clone()) {
+                if let Some(delta) = invoke_result.state_delta {
+                    // Best-effort: derive the affected state URI from the instance.
+                    // Phase 1 convention: tools return deltas against the instance's
+                    // primary state; without an explicit URI we skip cache write
+                    // rather than guess. (SDK-driven `a2g.state.delta` is the
+                    // authoritative cache path.)
+                    let _ = delta;
+                }
+                // Record LIFO undo (§5.4): ANY completed mutating call supersedes
+                // prior entries; undoable ones then become the new top.
+                if invoke_result.status == ToolInvokeStatus::Completed && pending.is_mutating {
+                    let mut stack = broker
+                        .undo_stacks
+                        .entry(pending.instance_uri.clone())
+                        .or_default();
+                    undo::supersede_all(&mut stack);
+                    if let Some(action_id) = invoke_result.action_id.clone() {
+                        if invoke_result.undo_available.unwrap_or(false) {
+                            stack.push(undo::UndoEntry {
+                                action_id,
+                                tool: String::new(),
+                                superseded: false,
+                            });
+                        }
+                    }
+                }
+            }
+            // Wake the awaiting invoke()/undo_call() task, which owns the single
+            // reply to the controller. Do NOT also forward here (would double-reply).
+            if let Some(tx) = pending.responder {
+                let _ = tx.send(Ok(result.clone()));
+            } else {
+                let out = RpcResponse {
+                    jsonrpc: "2.0".into(),
+                    id: pending.original_id,
+                    result: Some(result),
+                    error: None,
+                };
+                if let Ok(line) = serde_json::to_string(&out) {
+                    broker.send_to_conn(&pending.controller_conn, line).await;
+                }
+            }
+            broker.audit(
+                serde_json::json!({"event": "tool.response", "instance": pending.instance_uri}),
+            );
+        }
+        return;
+    }
+    // 2. Pending snapshot resync.
+    if let Some((_, pending)) = broker.pending_snapshots.remove(&key) {
+        if let Some(result) = resp.result {
+            if let Ok(snap) = serde_json::from_value::<StateSnapshotResult>(result) {
+                broker.states.insert(
+                    snap.uri.clone(),
+                    StateEntry {
+                        revision: snap.revision,
+                        value: snap.snapshot,
+                        dirty: false,
+                    },
+                );
+            }
+        }
+        let _ = pending;
+        return;
+    }
+    // 3. Pong to our heartbeat ping.
+    debug!("response from {conn_id} id={key} (no pending match, likely pong)");
+}
+
+fn instance_of_state_uri(uri: &str) -> Option<String> {
+    let parsed: A2gUri = uri.parse().ok()?;
+    Some(A2gUri::canonical_instance_of(
+        &parsed.app_id,
+        &parsed.instance_id,
+    ))
+}
+
+async fn request_snapshot(broker: &Broker, app_conn: &str, uri: String) {
+    let id = format!("sync-{}", &Uuid::new_v4().to_string()[..8]);
+    broker.pending_snapshots.insert(
+        id.clone(),
+        crate::broker::PendingSnapshot { uri: uri.clone() },
+    );
+    let req = RpcRequest::new(
+        id,
+        "a2g.state.snapshot",
+        serde_json::to_value(StateSnapshotParams {
+            uri,
+            reason: Some("revision_mismatch".into()),
+        })
+        .unwrap(),
+    );
+    if let Ok(line) = serde_json::to_string(&req) {
+        broker.send_to_conn(app_conn, line).await;
+    }
+}
+
+/// Route `a2g.tool.invoke` (§5.3 + §8.3 + §11.2).
+async fn invoke(
+    broker: &Arc<Broker>,
+    controller_conn: &str,
+    original_id: RpcId,
+    params: ToolInvokeParams,
+) -> Result<serde_json::Value, RpcError> {
+    let (canonical, tool_name) = broker.resolve_target(&params.target)?;
+    let app = broker
+        .registry
+        .get(&canonical)
+        .ok_or_else(|| RpcError::instance_disconnected(canonical.clone()))?;
+    let tool = app.tools.get(&tool_name).cloned().ok_or_else(|| {
+        RpcError::element_not_mounted(format!("tool {tool_name} not mounted on {canonical}"))
+    })?;
+    // Optimistic concurrency guard (§5.3): reject before touching the GUI.
+    if let Some(guards) = &params.expected_state_revisions {
+        for (name, expected) in guards {
+            let uri = format!("{canonical}/states/{name}");
+            if let Some(entry) = broker.states.get(&uri) {
+                if entry.revision != *expected {
+                    return Err(RpcError::state_revision_conflict(*expected, entry.revision));
+                }
+            }
+        }
+    }
+    // Schema validation.
+    if let Err(detail) = validate_arguments(&tool.input_schema, &params.arguments) {
+        return Err(RpcError::new(
+            -32602,
+            format!("arguments failed inputSchema: {detail}"),
+        ));
+    }
+    // Tier escalation (§11.2).
+    let agent_id = params
+        .execution_context
+        .as_ref()
+        .map(|c| c.agent_id.clone())
+        .unwrap_or_else(|| "unknown".to_string());
+    let escalated =
+        crate::broker::policy::escalate(tool.tier, params.execution_context.clone(), &agent_id);
+    let is_mutating = tool.tier != CapabilityTier::Read;
+
+    // Per-instance FIFO for mutate/destructive (§8.3). Reads run concurrently.
+    let _guard = if is_mutating {
+        Some(broker.instance_lock(&canonical).lock_owned().await)
+    } else {
+        None
+    };
+
+    let correlation = format!("corr-{}", &Uuid::new_v4().to_string()[..8]);
+    let (tx, rx) = oneshot::channel();
+    broker.pending_invokes.insert(
+        correlation.clone(),
+        crate::broker::PendingInvoke {
+            controller_conn: controller_conn.to_string(),
+            original_id: original_id.clone(),
+            instance_uri: canonical.clone(),
+            responder: Some(tx),
+            is_mutating,
+        },
+    );
+    let fwd_params = ToolInvokeParams {
+        target: format!("{canonical}/tools/{tool_name}"),
+        arguments: params.arguments.clone(),
+        expected_state_revisions: params.expected_state_revisions.clone(),
+        execution_context: Some(escalated),
+    };
+    let fwd = RpcRequest::new(
+        correlation.clone(),
+        "a2g.tool.invoke",
+        serde_json::to_value(fwd_params).unwrap(),
+    );
+    let app_conn = app.conn_id.clone();
+    drop(app);
+    let line = serde_json::to_string(&fwd).unwrap();
+    broker.send_to_conn(&app_conn, line).await;
+    broker.audit(serde_json::json!({"event": "tool.invoke", "instance": canonical, "tool": tool_name, "agent": agent_id}));
+
+    // Wait for the app response via the responder oneshot (handle_response wakes
+    // us; the awaiting task owns the single reply to the controller). 30s cap
+    // so a hung GUI cannot wedge the controller forever.
+    match tokio::time::timeout(Duration::from_secs(30), rx).await {
+        Ok(Ok(inner)) => inner,
+        Ok(Err(_)) => Err(RpcError::instance_disconnected(canonical)),
+        Err(_) => {
+            broker.pending_invokes.remove(&correlation);
+            Err(RpcError::new(
+                -32005,
+                format!("tool call timed out on {canonical}"),
+            ))
+        }
+    }
+}
+
+/// Route `a2g.tool.undo` with strict LIFO (§5.4).
+async fn undo_call(
+    broker: &Arc<Broker>,
+    controller_conn: &str,
+    original_id: RpcId,
+    params: ToolUndoParams,
+) -> Result<serde_json::Value, RpcError> {
+    // Resolve targetInstance (may itself use @focused).
+    let canonical = if params.target_instance.contains("/tools/")
+        || params.target_instance.contains("/states/")
+    {
+        broker.resolve_target(&params.target_instance)?.0
+    } else if let Ok(uri) = params.target_instance.parse::<A2gUri>() {
+        broker
+            .resolve_instance(&uri.app_id, &uri.instance_id)
+            .ok_or_else(|| {
+                RpcError::element_not_mounted(format!(
+                    "unknown instance {}",
+                    params.target_instance
+                ))
+            })?
+    } else {
+        params.target_instance.clone()
+    };
+    {
+        let stack = broker
+            .undo_stacks
+            .get(&canonical)
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        undo::check_undo(&stack, &params.action_id).map_err(RpcError::undo_unavailable)?;
+    }
+    let app = broker
+        .registry
+        .get(&canonical)
+        .ok_or_else(|| RpcError::instance_disconnected(canonical.clone()))?;
+    let _guard = broker.instance_lock(&canonical).lock_owned().await;
+    let correlation = format!("corr-{}", &Uuid::new_v4().to_string()[..8]);
+    let (tx, rx) = oneshot::channel();
+    broker.pending_invokes.insert(
+        correlation.clone(),
+        crate::broker::PendingInvoke {
+            controller_conn: controller_conn.to_string(),
+            original_id: original_id.clone(),
+            instance_uri: canonical.clone(),
+            responder: Some(tx),
+            is_mutating: false,
+        },
+    );
+    let fwd = RpcRequest::new(
+        correlation.clone(),
+        "a2g.tool.undo",
+        serde_json::to_value(&params).unwrap(),
+    );
+    let app_conn = app.conn_id.clone();
+    drop(app);
+    let line = serde_json::to_string(&fwd).unwrap();
+    broker.send_to_conn(&app_conn, line).await;
+    match tokio::time::timeout(Duration::from_secs(30), rx).await {
+        Ok(Ok(inner)) => {
+            let result = inner?;
+            // Pop on success (reverted:true).
+            if result
+                .get("reverted")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                if let Some(mut stack) = broker.undo_stacks.get_mut(&canonical) {
+                    stack.pop();
+                }
+            }
+            Ok(result)
+        }
+        Ok(Err(_)) => Err(RpcError::instance_disconnected(canonical)),
+        Err(_) => {
+            broker.pending_invokes.remove(&correlation);
+            Err(RpcError::new(
+                -32005,
+                format!("undo timed out on {canonical}"),
+            ))
+        }
+    }
+}
+
+async fn dispatch_emit(broker: Arc<Broker>, emit: EventsEmitParams) {
+    let topic_uri: Result<A2gUri, _> = emit.topic.parse();
+    let Ok(topic_uri) = topic_uri else { return };
+    let event = BusEvent {
+        topic: emit.topic.clone(),
+        timestamp: emit.timestamp,
+        payload: emit.payload.clone(),
+    };
+    let matches: Vec<(String, String, u64)> = broker
+        .subs
+        .iter()
+        .filter(|e| {
+            let sub = e.value();
+            sub.patterns.iter().any(|p| topic_uri.matches_pattern(p))
+        })
+        .map(|e| {
+            (
+                e.key().clone(),
+                e.value().owner_conn.clone(),
+                e.value().debounce_ms,
+            )
+        })
+        .collect();
+    for (sub_id, owner_conn, debounce_ms) in matches {
+        if debounce_ms == 0 {
+            let dispatch = EventsDispatchParams {
+                subscription_id: sub_id,
+                events: vec![event.clone()],
+            };
+            if let Ok(line) = serde_json::to_string(&RpcNotification::new(
+                "a2g.events.dispatch",
+                serde_json::to_value(dispatch).unwrap(),
+            )) {
+                broker.send_to_conn(&owner_conn, line).await;
+            }
+        } else {
+            broker
+                .sub_buffers
+                .entry(sub_id.clone())
+                .or_default()
+                .push(event.clone());
+            let already = broker
+                .sub_timer_active
+                .get(&sub_id)
+                .map(|v| *v)
+                .unwrap_or(false);
+            if !already {
+                broker.sub_timer_active.insert(sub_id.clone(), true);
+                let b = broker.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(debounce_ms)).await;
+                    let events = b
+                        .sub_buffers
+                        .get(&sub_id)
+                        .map(|v| v.clone())
+                        .unwrap_or_default();
+                    if let Some(mut buf) = b.sub_buffers.get_mut(&sub_id) {
+                        buf.clear();
+                    }
+                    b.sub_timer_active.insert(sub_id.clone(), false);
+                    if events.is_empty() {
+                        return;
+                    }
+                    let dispatch = EventsDispatchParams {
+                        subscription_id: sub_id.clone(),
+                        events,
+                    };
+                    if let Ok(line) = serde_json::to_string(&RpcNotification::new(
+                        "a2g.events.dispatch",
+                        serde_json::to_value(dispatch).unwrap(),
+                    )) {
+                        b.send_to_conn(&owner_conn, line).await;
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// Cleanup after a connection drops: purge app registration, fail pending
+/// calls with `-32005`, broadcast `session.disconnected`.
+pub async fn on_disconnect(broker: Arc<Broker>, conn_id: &str) {
+    broker.senders.remove(conn_id);
+    broker.last_seen.remove(conn_id);
+    // Subscriptions owned by this connection are dropped.
+    let owned: Vec<String> = broker
+        .subs
+        .iter()
+        .filter(|e| e.value().owner_conn == conn_id)
+        .map(|e| e.key().clone())
+        .collect();
+    for s in owned {
+        broker.subs.remove(&s);
+        broker.sub_buffers.remove(&s);
+        broker.sub_timer_active.remove(&s);
+    }
+    // If this was an app connection, purge it.
+    let instance = broker.conn_to_instance.remove(conn_id).map(|(_, v)| v);
+    if let Some(canonical) = instance {
+        broker.registry.remove(&canonical);
+        broker.undo_stacks.remove(&canonical);
+        // Fail pending invokes targeting it.
+        let pending: Vec<(String, crate::broker::PendingInvoke)> = broker
+            .pending_invokes
+            .iter()
+            .filter(|e| e.value().instance_uri == canonical)
+            .map(|e| {
+                (
+                    e.key().clone(),
+                    crate::broker::PendingInvoke {
+                        controller_conn: e.value().controller_conn.clone(),
+                        original_id: e.value().original_id.clone(),
+                        instance_uri: e.value().instance_uri.clone(),
+                        responder: None,
+                        is_mutating: false,
+                    },
+                )
+            })
+            .collect();
+        for (corr, p) in pending {
+            broker.pending_invokes.remove(&corr);
+            let err = RpcError::instance_disconnected(canonical.clone());
+            let out = RpcResponse {
+                jsonrpc: "2.0".into(),
+                id: p.original_id,
+                result: None,
+                error: Some(err),
+            };
+            if let Ok(line) = serde_json::to_string(&out) {
+                broker.send_to_conn(&p.controller_conn, line).await;
+            }
+        }
+        // Broadcast session.disconnected to matching subscribers.
+        if let Ok(uri) = format!("{canonical}/events/session.disconnected").parse::<A2gUri>() {
+            let _ = uri;
+            let emit = EventsEmitParams {
+                topic: format!("{canonical}/events/session.disconnected"),
+                timestamp: 0,
+                payload: serde_json::json!({"instance": canonical}),
+            };
+            dispatch_emit(broker.clone(), emit).await;
+        }
+    }
+}

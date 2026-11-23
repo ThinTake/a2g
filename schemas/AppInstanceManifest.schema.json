@@ -1,0 +1,352 @@
+{
+  "$defs": {
+    "Capabilities": {
+      "properties": {
+        "events": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/EventTopicSchema"
+          },
+          "type": "array"
+        },
+        "states": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StateMountSchema"
+          },
+          "type": "array"
+        },
+        "tools": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/GuiToolSchema"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "CapabilityTier": {
+      "enum": [
+        "read",
+        "mutate",
+        "destructive"
+      ],
+      "type": "string"
+    },
+    "EventTopicSchema": {
+      "properties": {
+        "defaultDebounceMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "payloadSchema": true,
+        "topic": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic",
+        "description",
+        "payloadSchema"
+      ],
+      "type": "object"
+    },
+    "ExecutionMode": {
+      "enum": [
+        "sync",
+        "async_job"
+      ],
+      "type": "string"
+    },
+    "GuiToolSchema": {
+      "properties": {
+        "defaultVisualMode": {
+          "$ref": "#/$defs/VisualMode"
+        },
+        "description": {
+          "type": "string"
+        },
+        "executionMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExecutionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inputSchema": true,
+        "name": {
+          "type": "string"
+        },
+        "outputSchema": true,
+        "targetElementHint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tier": {
+          "$ref": "#/$defs/CapabilityTier"
+        },
+        "undoable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "tier",
+        "defaultVisualMode",
+        "undoable",
+        "inputSchema"
+      ],
+      "type": "object"
+    },
+    "LogicalRect": {
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "MinMaxSize": {
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "SnapZone": {
+      "enum": [
+        "left-half",
+        "right-half",
+        "top-half",
+        "bottom-half",
+        "top-left",
+        "top-right",
+        "bottom-left",
+        "bottom-right",
+        "center-80",
+        "center-60"
+      ],
+      "type": "string"
+    },
+    "StateMountSchema": {
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "initialSnapshot": true,
+        "name": {
+          "type": "string"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "schema": true,
+        "uri": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "uri",
+        "description",
+        "schema",
+        "revision",
+        "initialSnapshot"
+      ],
+      "type": "object"
+    },
+    "VisualMode": {
+      "enum": [
+        "telegraph",
+        "fast",
+        "confirm",
+        "step_by_step"
+      ],
+      "type": "string"
+    },
+    "WindowGeometryState": {
+      "properties": {
+        "alwaysOnTop": {
+          "type": "boolean"
+        },
+        "bounds": {
+          "$ref": "#/$defs/LogicalRect"
+        },
+        "displayId": {
+          "type": "string"
+        },
+        "focused": {
+          "type": "boolean"
+        },
+        "instanceUri": {
+          "type": "string"
+        },
+        "max_size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MinMaxSize"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "min_size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MinMaxSize"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "osWindowHandle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapZone": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SnapZone"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/WindowLifecycleState"
+        },
+        "visible": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "instanceUri",
+        "displayId",
+        "state",
+        "focused",
+        "visible",
+        "alwaysOnTop",
+        "bounds"
+      ],
+      "type": "object"
+    },
+    "WindowLifecycleState": {
+      "enum": [
+        "normal",
+        "minimized",
+        "maximized",
+        "fullscreen",
+        "pip",
+        "hidden"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "appId": {
+      "type": "string"
+    },
+    "appName": {
+      "type": "string"
+    },
+    "appVersion": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "capabilities": {
+      "$ref": "#/$defs/Capabilities"
+    },
+    "focused": {
+      "type": "boolean"
+    },
+    "instanceId": {
+      "type": "string"
+    },
+    "pid": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "protocolVersion": {
+      "type": "string"
+    },
+    "windowGeometry": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WindowGeometryState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "windowTitle": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "protocolVersion",
+    "appId",
+    "appName",
+    "instanceId",
+    "pid",
+    "windowTitle",
+    "focused",
+    "capabilities"
+  ],
+  "title": "AppInstanceManifest",
+  "type": "object"
+}

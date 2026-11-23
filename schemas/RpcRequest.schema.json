@@ -1,0 +1,37 @@
+{
+  "$defs": {
+    "RpcId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "format": "int64",
+          "type": "integer"
+        }
+      ],
+      "description": "JSON-RPC 2.0 request id: string or number."
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "JSON-RPC 2.0 request.",
+  "properties": {
+    "id": {
+      "$ref": "#/$defs/RpcId"
+    },
+    "jsonrpc": {
+      "type": "string"
+    },
+    "method": {
+      "type": "string"
+    },
+    "params": true
+  },
+  "required": [
+    "jsonrpc",
+    "id",
+    "method"
+  ],
+  "title": "RpcRequest",
+  "type": "object"
+}

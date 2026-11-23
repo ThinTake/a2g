@@ -1,0 +1,13 @@
+[package]
+name = "abus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AgentBus CLI (Phase 1 stub — full commands land in Phase 2)."
+
+[[bin]]
+name = "abus"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }

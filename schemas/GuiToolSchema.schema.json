@@ -1,0 +1,74 @@
+{
+  "$defs": {
+    "CapabilityTier": {
+      "enum": [
+        "read",
+        "mutate",
+        "destructive"
+      ],
+      "type": "string"
+    },
+    "ExecutionMode": {
+      "enum": [
+        "sync",
+        "async_job"
+      ],
+      "type": "string"
+    },
+    "VisualMode": {
+      "enum": [
+        "telegraph",
+        "fast",
+        "confirm",
+        "step_by_step"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "defaultVisualMode": {
+      "$ref": "#/$defs/VisualMode"
+    },
+    "description": {
+      "type": "string"
+    },
+    "executionMode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExecutionMode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "inputSchema": true,
+    "name": {
+      "type": "string"
+    },
+    "outputSchema": true,
+    "targetElementHint": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tier": {
+      "$ref": "#/$defs/CapabilityTier"
+    },
+    "undoable": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "name",
+    "description",
+    "tier",
+    "defaultVisualMode",
+    "undoable",
+    "inputSchema"
+  ],
+  "title": "GuiToolSchema",
+  "type": "object"
+}
