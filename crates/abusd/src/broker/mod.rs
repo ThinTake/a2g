@@ -30,6 +30,8 @@ pub struct Broker {
     pub senders: DashMap<String, mpsc::Sender<String>>,
     /// last-seen per connection (liveness)
     pub last_seen: DashMap<String, std::time::Instant>,
+    /// conn_id -> transport trust tag ("ipc" | "websocket" | "mcp-stdio" | "mcp-http")
+    pub conn_trust: DashMap<String, String>,
     /// full state URI -> entry
     pub states: DashMap<String, StateEntry>,
     /// correlation id -> pending invoke (controller waiting on app)
@@ -46,18 +48,33 @@ pub struct Broker {
     /// canonical instance -> FIFO mutex for mutate/destructive
     pub instance_locks: DashMap<String, Arc<tokio::sync::Mutex<()>>>,
     pub audit_path: Option<PathBuf>,
+    /// Async audit pipeline (M4.1). `None` in unit tests that only need sync fallback.
+    /// `std` RwLock so the sync `audit()` path can read without await; set once at startup.
+    pub audit_logger: std::sync::RwLock<Option<crate::security::audit::AuditLogger>>,
+    /// Emergency-stop freeze flag (M4.3). New invokes fail closed with -32007.
+    pub frozen: std::sync::atomic::AtomicBool,
+    /// While true, event dispatches are buffered, not delivered (M4.3).
+    pub events_paused: std::sync::atomic::AtomicBool,
+    /// Declarative policy rules (M4.2). Read-heavy, reloaded atomically.
+    pub policy: Arc<tokio::sync::RwLock<crate::broker::policy::Policy>>,
+    /// MCP SSE fan-out for `notifications/tools/list_changed` (M4.4).
+    pub mcp_notify: tokio::sync::broadcast::Sender<String>,
     pub ping_interval: Duration,
     pub ping_timeout: Duration,
 }
 
 pub struct PendingInvoke {
     pub controller_conn: String,
+    /// App-side connection that owns the forwarded request (for cancel/freeze).
+    pub app_conn: String,
     pub original_id: RpcId,
     pub instance_uri: String,
     pub responder: Option<oneshot::Sender<Result<serde_json::Value, RpcError>>>,
     /// True for `a2g.tool.invoke` of a mutating tier (drives LIFO supersede);
     /// false for `a2g.tool.undo` forwards (must not touch the stack on response).
     pub is_mutating: bool,
+    /// Admission time (for `durationMs` in audit `tool.result`).
+    pub started_at: std::time::Instant,
 }
 
 pub struct PendingSnapshot {
@@ -78,12 +95,14 @@ impl Broker {
         ping_interval: Duration,
         ping_timeout: Duration,
     ) -> Arc<Self> {
+        let (mcp_notify, _) = tokio::sync::broadcast::channel::<String>(64);
         Arc::new(Self {
             registry: DashMap::new(),
             focus: DashMap::new(),
             conn_to_instance: DashMap::new(),
             senders: DashMap::new(),
             last_seen: DashMap::new(),
+            conn_trust: DashMap::new(),
             states: DashMap::new(),
             pending_invokes: DashMap::new(),
             pending_snapshots: DashMap::new(),
@@ -93,9 +112,69 @@ impl Broker {
             sub_timer_active: DashMap::new(),
             instance_locks: DashMap::new(),
             audit_path,
+            audit_logger: std::sync::RwLock::new(None),
+            frozen: std::sync::atomic::AtomicBool::new(false),
+            events_paused: std::sync::atomic::AtomicBool::new(false),
+            policy: Arc::new(tokio::sync::RwLock::new(
+                crate::broker::policy::Policy::default_open(),
+            )),
+            mcp_notify,
             ping_interval,
             ping_timeout,
         })
+    }
+
+    /// Attach an async audit logger (daemon startup path).
+    pub fn set_audit_logger(&self, logger: crate::security::audit::AuditLogger) {
+        if let Ok(mut g) = self.audit_logger.write() {
+            *g = Some(logger);
+        }
+        if self.audit_path.is_none() {
+            // Keep audit_path in sync for legacy readers (best-effort).
+        }
+    }
+
+    /// Emergency-stop flag (M4.3).
+    pub fn is_frozen(&self) -> bool {
+        self.frozen.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Transport trust tag for a connection (defaults to `"ipc"`).
+    pub fn trust_of(&self, conn_id: &str) -> String {
+        self.conn_trust
+            .get(conn_id)
+            .map(|v| v.clone())
+            .unwrap_or_else(|| "ipc".to_string())
+    }
+
+    /// Reload `policy.toml` from `path`: absent → default-open, corrupt → keep
+    /// last-good (with warning). Returns a human-readable summary.
+    pub async fn reload_policy(&self, path: &std::path::Path) -> String {
+        match crate::broker::policy::Policy::load(path) {
+            Ok(Some(p)) => {
+                *self.policy.write().await = p;
+                format!("policy reloaded from {}", path.display())
+            }
+            Ok(None) => {
+                *self.policy.write().await = crate::broker::policy::Policy::default_open();
+                format!("no {} — default-open policy", path.display())
+            }
+            Err(e) => {
+                warn!("policy reload failed, keeping last-good rules: {e}");
+                format!("policy reload failed (keeping last-good): {e}")
+            }
+        }
+    }
+
+    /// Broadcast an MCP `notifications/tools/list_changed` to SSE subscribers.
+    pub fn notify_mcp_list_changed(&self) {
+        let line = serde_json::to_string(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/tools/list_changed",
+            "params": {},
+        }))
+        .unwrap_or_default();
+        let _ = self.mcp_notify.send(line);
     }
 
     pub fn instance_lock(&self, canonical: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -150,6 +229,18 @@ impl Broker {
         }
     }
 
+    /// Structured audit emit (M4.1). Routes into the async logger when present,
+    /// else falls back to the legacy sync file append (tests).
+    pub fn audit_struct(&self, event: crate::security::audit::AuditEvent) {
+        let value = serde_json::to_value(event).unwrap_or(serde_json::Value::Null);
+        let logger = self.audit_logger.read().ok().and_then(|g| g.clone());
+        if let Some(logger) = logger {
+            logger.log(value);
+        } else {
+            self.audit(value);
+        }
+    }
+
     pub fn audit(&self, event: serde_json::Value) {
         let Some(path) = self.audit_path.clone() else {
             return;
@@ -178,12 +269,14 @@ impl Broker {
 
 impl Default for Broker {
     fn default() -> Self {
+        let (mcp_notify, _) = tokio::sync::broadcast::channel::<String>(64);
         Self {
             registry: DashMap::new(),
             focus: DashMap::new(),
             conn_to_instance: DashMap::new(),
             senders: DashMap::new(),
             last_seen: DashMap::new(),
+            conn_trust: DashMap::new(),
             states: DashMap::new(),
             pending_invokes: DashMap::new(),
             pending_snapshots: DashMap::new(),
@@ -193,6 +286,13 @@ impl Default for Broker {
             sub_timer_active: DashMap::new(),
             instance_locks: DashMap::new(),
             audit_path: None,
+            audit_logger: std::sync::RwLock::new(None),
+            frozen: std::sync::atomic::AtomicBool::new(false),
+            events_paused: std::sync::atomic::AtomicBool::new(false),
+            policy: Arc::new(tokio::sync::RwLock::new(
+                crate::broker::policy::Policy::default_open(),
+            )),
+            mcp_notify,
             ping_interval: Duration::from_millis(10_000),
             ping_timeout: Duration::from_millis(5_000),
         }

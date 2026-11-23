@@ -226,6 +226,9 @@ async fn handle_socket(socket: WebSocket, broker: Arc<Broker>) {
     let (tx, mut rx) = mpsc::channel::<String>(64);
     broker.senders.insert(conn_id.clone(), tx);
     broker
+        .conn_trust
+        .insert(conn_id.clone(), "websocket".to_string());
+    broker
         .last_seen
         .insert(conn_id.clone(), std::time::Instant::now());
 

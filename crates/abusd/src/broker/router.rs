@@ -121,14 +121,25 @@ async fn handle_request(broker: Arc<Broker>, conn_id: String, req: RpcRequest) {
                 broker
                     .focus
                     .insert(parsed.manifest.app_id.clone(), canonical.clone());
+                broker.notify_mcp_list_changed();
             }
             broker.registry.insert(canonical.clone(), app);
             broker
                 .conn_to_instance
                 .insert(conn_id.clone(), canonical.clone());
-            broker.audit(
-                serde_json::json!({"event": "register", "instance": canonical, "conn": conn_id}),
-            );
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "session.register".into(),
+                agent_id: "broker".into(),
+                trust_level: broker.trust_of(&conn_id),
+                target_uri: canonical.clone(),
+                action_id: None,
+                visual_mode: None,
+                status: Some("connected".into()),
+                duration_ms: None,
+                state_delta: None,
+                detail: None,
+            });
             let result = SessionRegisterResult {
                 registered: true,
                 canonical_instance_uri: canonical,
@@ -371,6 +382,72 @@ async fn handle_request(broker: Arc<Broker>, conn_id: String, req: RpcRequest) {
             )
             .await;
         }
+        "a2g.broker.emergency_stop" => {
+            // Apps must not freeze each other — controllers only.
+            if broker.conn_to_instance.contains_key(&conn_id) {
+                reply(
+                    &broker,
+                    &conn_id,
+                    id,
+                    Err(RpcError::permission_denied(
+                        "apps cannot trigger emergency stop",
+                    )),
+                )
+                .await;
+                return;
+            }
+            let n = crate::security::emergency_stop::freeze_broker(&broker, &conn_id).await;
+            reply(
+                &broker,
+                &conn_id,
+                id,
+                Ok(serde_json::json!({"frozen": true, "cancelled": n})),
+            )
+            .await;
+        }
+        "a2g.broker.resume" => {
+            if broker.conn_to_instance.contains_key(&conn_id) {
+                reply(
+                    &broker,
+                    &conn_id,
+                    id,
+                    Err(RpcError::permission_denied("apps cannot resume the broker")),
+                )
+                .await;
+                return;
+            }
+            crate::security::emergency_stop::resume_broker(&broker, &conn_id).await;
+            // Flush events buffered while paused.
+            crate::broker::router::flush_paused_events(&broker).await;
+            reply(
+                &broker,
+                &conn_id,
+                id,
+                Ok(serde_json::json!({"frozen": false})),
+            )
+            .await;
+        }
+        "a2g.broker.reload_policy" => {
+            if broker.conn_to_instance.contains_key(&conn_id) {
+                reply(
+                    &broker,
+                    &conn_id,
+                    id,
+                    Err(RpcError::permission_denied("apps cannot reload policy")),
+                )
+                .await;
+                return;
+            }
+            let path = crate::security::default_policy_path();
+            let msg = broker.reload_policy(&path).await;
+            reply(
+                &broker,
+                &conn_id,
+                id,
+                Ok(serde_json::json!({"message": msg})),
+            )
+            .await;
+        }
         "a2g.workspace.tile" | "a2g.workspace.restore" => {
             let out =
                 DeferredResult::phase5("workspace tiling lands in Phase 5; no window was moved");
@@ -409,6 +486,8 @@ async fn handle_notification(broker: Arc<Broker>, conn_id: String, notif: RpcNot
                 return;
             };
             if let Some(mut app) = broker.registry.get_mut(&canonical) {
+                let tools_changed =
+                    !parsed.tools_added.is_empty() || !parsed.tools_removed.is_empty();
                 for t in parsed.tools_added {
                     app.tools.insert(t.name.clone(), t);
                 }
@@ -442,6 +521,10 @@ async fn handle_notification(broker: Arc<Broker>, conn_id: String, notif: RpcNot
                 }
                 for topic in parsed.events_removed {
                     app.events_meta.remove(&topic);
+                }
+                if tools_changed {
+                    drop(app);
+                    broker.notify_mcp_list_changed();
                 }
             }
         }
@@ -491,6 +574,7 @@ async fn handle_notification(broker: Arc<Broker>, conn_id: String, notif: RpcNot
                         .unwrap_or(true);
                     if focused {
                         broker.focus.insert(uri.app_id.clone(), canonical);
+                        broker.notify_mcp_list_changed();
                     }
                 }
             }
@@ -530,7 +614,7 @@ async fn handle_notification(broker: Arc<Broker>, conn_id: String, notif: RpcNot
             if let Some((correlation, instance_uri)) = target {
                 if let Some(app) = broker.registry.get(&instance_uri) {
                     let fwd = ToolCancelParams {
-                        request_id: correlation,
+                        request_id: correlation.clone(),
                         job_id: parsed.job_id.clone(),
                         reason: parsed.reason.clone(),
                     };
@@ -541,6 +625,20 @@ async fn handle_notification(broker: Arc<Broker>, conn_id: String, notif: RpcNot
                         broker.send_to_conn(&app.conn_id, line).await;
                     }
                 }
+                broker.audit_struct(crate::security::audit::AuditEvent {
+                    timestamp: chrono::Utc::now()
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    event_type: "tool.cancel".into(),
+                    agent_id: "controller".into(),
+                    trust_level: broker.trust_of(&conn_id),
+                    target_uri: instance_uri,
+                    action_id: None,
+                    visual_mode: None,
+                    status: Some("cancelled".into()),
+                    duration_ms: None,
+                    state_delta: None,
+                    detail: Some(format!("{{\"requestId\":\"{correlation}\"}}")),
+                });
             }
         }
         _ => {}
@@ -616,9 +714,6 @@ async fn handle_response(broker: Arc<Broker>, conn_id: String, resp: RpcResponse
                     broker.send_to_conn(&pending.controller_conn, line).await;
                 }
             }
-            broker.audit(
-                serde_json::json!({"event": "tool.response", "instance": pending.instance_uri}),
-            );
         }
         return;
     }
@@ -713,7 +808,35 @@ async fn invoke(
     original_id: RpcId,
     params: ToolInvokeParams,
 ) -> Result<serde_json::Value, RpcError> {
+    let trust = broker.trust_of(controller_conn);
+    let agent_id_probe = params
+        .execution_context
+        .as_ref()
+        .map(|c| c.agent_id.clone())
+        .unwrap_or_else(|| "unknown".to_string());
+    // Emergency-stop freeze (M4.3): fail closed before policy/FIFO/forwarding.
+    if broker.is_frozen() {
+        broker.audit_struct(crate::security::audit::AuditEvent {
+            timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            event_type: "tool.result".into(),
+            agent_id: agent_id_probe,
+            trust_level: trust,
+            target_uri: params.target.clone(),
+            action_id: None,
+            visual_mode: None,
+            status: Some("frozen".into()),
+            duration_ms: Some(0),
+            state_delta: None,
+            detail: Some("{\"code\":-32007}".into()),
+        });
+        return Err(RpcError::emergency_stop());
+    }
     let (canonical, tool_name) = broker.resolve_target(&params.target)?;
+    let app_id = canonical
+        .strip_prefix("a2g://")
+        .and_then(|s| s.split('/').next())
+        .unwrap_or("")
+        .to_string();
     let app = broker
         .registry
         .get(&canonical)
@@ -721,12 +844,67 @@ async fn invoke(
     let tool = app.tools.get(&tool_name).cloned().ok_or_else(|| {
         RpcError::element_not_mounted(format!("tool {tool_name} not mounted on {canonical}"))
     })?;
+    // Declarative policy (M4.2): evaluated before guards/FIFO/forwarding.
+    let agent_id = params
+        .execution_context
+        .as_ref()
+        .map(|c| c.agent_id.clone())
+        .unwrap_or_else(|| "unknown".to_string());
+    let decision = broker
+        .policy
+        .read()
+        .await
+        .evaluate(&agent_id, &app_id, &tool_name, tool.tier);
+    match &decision.action {
+        crate::broker::policy::PolicyAction::Deny { rule, reason } => {
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "policy.deny".into(),
+                agent_id: agent_id.clone(),
+                trust_level: trust,
+                target_uri: format!("{canonical}/tools/{tool_name}"),
+                action_id: None,
+                visual_mode: None,
+                status: Some("denied".into()),
+                duration_ms: Some(0),
+                state_delta: None,
+                detail: Some(format!("{{\"rule\":\"{rule}\",\"reason\":\"{reason}\"}}")),
+            });
+            return Err(RpcError::new(-32006, "PermissionDenied")
+                .with_data(serde_json::json!({"rule": rule, "reason": reason})));
+        }
+        crate::broker::policy::PolicyAction::RequireConfirm => {
+            // Escalation below forces confirm; mark the audit trail.
+        }
+        crate::broker::policy::PolicyAction::Allow => {}
+    }
+    let require_confirm = matches!(
+        decision.action,
+        crate::broker::policy::PolicyAction::RequireConfirm
+    );
     // Optimistic concurrency guard (§5.3): reject before touching the GUI.
     if let Some(guards) = &params.expected_state_revisions {
         for (name, expected) in guards {
             let uri = format!("{canonical}/states/{name}");
             if let Some(entry) = broker.states.get(&uri) {
                 if entry.revision != *expected {
+                    broker.audit_struct(crate::security::audit::AuditEvent {
+                        timestamp: chrono::Utc::now()
+                            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                        event_type: "state.revision_conflict".into(),
+                        agent_id: agent_id.clone(),
+                        trust_level: trust.clone(),
+                        target_uri: uri.clone(),
+                        action_id: None,
+                        visual_mode: None,
+                        status: Some("error".into()),
+                        duration_ms: Some(0),
+                        state_delta: None,
+                        detail: Some(format!(
+                            "{{\"expected\":{expected},\"actual\":{}}}",
+                            entry.revision
+                        )),
+                    });
                     return Err(RpcError::state_revision_conflict(*expected, entry.revision));
                 }
             }
@@ -739,14 +917,12 @@ async fn invoke(
             format!("arguments failed inputSchema: {detail}"),
         ));
     }
-    // Tier escalation (§11.2).
-    let agent_id = params
-        .execution_context
-        .as_ref()
-        .map(|c| c.agent_id.clone())
-        .unwrap_or_else(|| "unknown".to_string());
-    let escalated =
+    // Tier escalation (§11.2). Policy `require_confirm` forces confirm like destructive.
+    let mut escalated =
         crate::broker::policy::escalate(tool.tier, params.execution_context.clone(), &agent_id);
+    if require_confirm {
+        escalated.visual_mode = Some(VisualMode::Confirm);
+    }
     let is_mutating = tool.tier != CapabilityTier::Read;
 
     // Per-instance FIFO for mutate/destructive (§8.3). Reads run concurrently.
@@ -756,41 +932,59 @@ async fn invoke(
         None
     };
 
+    let started_at = std::time::Instant::now();
     let correlation = format!("corr-{}", &Uuid::new_v4().to_string()[..8]);
     let (tx, rx) = oneshot::channel();
+    let app_conn = app.conn_id.clone();
     broker.pending_invokes.insert(
         correlation.clone(),
         crate::broker::PendingInvoke {
             controller_conn: controller_conn.to_string(),
+            app_conn: app_conn.clone(),
             original_id: original_id.clone(),
             instance_uri: canonical.clone(),
             responder: Some(tx),
             is_mutating,
+            started_at,
         },
     );
     let fwd_params = ToolInvokeParams {
         target: format!("{canonical}/tools/{tool_name}"),
         arguments: params.arguments.clone(),
         expected_state_revisions: params.expected_state_revisions.clone(),
-        execution_context: Some(escalated),
+        execution_context: Some(escalated.clone()),
     };
     let fwd = RpcRequest::new(
         correlation.clone(),
         "a2g.tool.invoke",
         serde_json::to_value(fwd_params).unwrap(),
     );
-    let app_conn = app.conn_id.clone();
     drop(app);
     let line = serde_json::to_string(&fwd).unwrap();
     broker.send_to_conn(&app_conn, line).await;
-    broker.audit(serde_json::json!({"event": "tool.invoke", "instance": canonical, "tool": tool_name, "agent": agent_id}));
+    broker.audit_struct(crate::security::audit::AuditEvent {
+        timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        event_type: "tool.invoke".into(),
+        agent_id: agent_id.clone(),
+        trust_level: trust.clone(),
+        target_uri: format!("{canonical}/tools/{tool_name}"),
+        action_id: None,
+        visual_mode: escalated
+            .visual_mode
+            .as_ref()
+            .map(|v| format!("{v:?}").to_lowercase()),
+        status: Some("started".into()),
+        duration_ms: None,
+        state_delta: None,
+        detail: None,
+    });
 
     // Wait for the app response via the responder oneshot (handle_response wakes
     // us; the awaiting task owns the single reply to the controller). 30s cap
     // so a hung GUI cannot wedge the controller forever.
-    match tokio::time::timeout(Duration::from_secs(30), rx).await {
+    let outcome = match tokio::time::timeout(Duration::from_secs(30), rx).await {
         Ok(Ok(inner)) => inner,
-        Ok(Err(_)) => Err(RpcError::instance_disconnected(canonical)),
+        Ok(Err(_)) => Err(RpcError::instance_disconnected(canonical.clone())),
         Err(_) => {
             broker.pending_invokes.remove(&correlation);
             Err(RpcError::new(
@@ -798,7 +992,54 @@ async fn invoke(
                 format!("tool call timed out on {canonical}"),
             ))
         }
+    };
+    let duration_ms = started_at.elapsed().as_millis() as u64;
+    match &outcome {
+        Ok(v) => {
+            let action_id = v
+                .get("actionId")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string());
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "tool.result".into(),
+                agent_id: agent_id.clone(),
+                trust_level: trust.clone(),
+                target_uri: format!("{canonical}/tools/{tool_name}"),
+                action_id,
+                visual_mode: escalated
+                    .visual_mode
+                    .as_ref()
+                    .map(|v| format!("{v:?}").to_lowercase()),
+                status: Some("completed".into()),
+                duration_ms: Some(duration_ms),
+                state_delta: v
+                    .get("stateDelta")
+                    .or_else(|| v.get("state_delta"))
+                    .cloned(),
+                detail: None,
+            });
+        }
+        Err(e) => {
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "tool.result".into(),
+                agent_id: agent_id.clone(),
+                trust_level: trust.clone(),
+                target_uri: format!("{canonical}/tools/{tool_name}"),
+                action_id: None,
+                visual_mode: None,
+                status: Some("error".into()),
+                duration_ms: Some(duration_ms),
+                state_delta: None,
+                detail: Some(format!(
+                    "{{\"code\":{},\"message\":\"{}\"}}",
+                    e.code, e.message
+                )),
+            });
+        }
     }
+    outcome
 }
 
 /// Route `a2g.tool.undo` with strict LIFO (§5.4).
@@ -840,14 +1081,17 @@ async fn undo_call(
     let _guard = broker.instance_lock(&canonical).lock_owned().await;
     let correlation = format!("corr-{}", &Uuid::new_v4().to_string()[..8]);
     let (tx, rx) = oneshot::channel();
+    let app_conn = app.conn_id.clone();
     broker.pending_invokes.insert(
         correlation.clone(),
         crate::broker::PendingInvoke {
             controller_conn: controller_conn.to_string(),
+            app_conn: app_conn.clone(),
             original_id: original_id.clone(),
             instance_uri: canonical.clone(),
             responder: Some(tx),
             is_mutating: false,
+            started_at: std::time::Instant::now(),
         },
     );
     let fwd = RpcRequest::new(
@@ -855,11 +1099,11 @@ async fn undo_call(
         "a2g.tool.undo",
         serde_json::to_value(&params).unwrap(),
     );
-    let app_conn = app.conn_id.clone();
     drop(app);
     let line = serde_json::to_string(&fwd).unwrap();
     broker.send_to_conn(&app_conn, line).await;
-    match tokio::time::timeout(Duration::from_secs(30), rx).await {
+    let trust = broker.trust_of(controller_conn);
+    let outcome = match tokio::time::timeout(Duration::from_secs(30), rx).await {
         Ok(Ok(inner)) => {
             let result = inner?;
             // Pop on success (reverted:true).
@@ -874,7 +1118,7 @@ async fn undo_call(
             }
             Ok(result)
         }
-        Ok(Err(_)) => Err(RpcError::instance_disconnected(canonical)),
+        Ok(Err(_)) => Err(RpcError::instance_disconnected(canonical.clone())),
         Err(_) => {
             broker.pending_invokes.remove(&correlation);
             Err(RpcError::new(
@@ -882,7 +1126,32 @@ async fn undo_call(
                 format!("undo timed out on {canonical}"),
             ))
         }
-    }
+    };
+    let (status, detail) = match &outcome {
+        Ok(v) => (
+            "completed",
+            v.get("reverted").map(|r| r.to_string()).unwrap_or_default(),
+        ),
+        Err(e) => ("error", format!("{{\"code\":{}}}", e.code)),
+    };
+    broker.audit_struct(crate::security::audit::AuditEvent {
+        timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        event_type: "tool.undo".into(),
+        agent_id: "controller".into(),
+        trust_level: trust,
+        target_uri: canonical.clone(),
+        action_id: Some(params.action_id.clone()),
+        visual_mode: None,
+        status: Some(status.into()),
+        duration_ms: None,
+        state_delta: None,
+        detail: if detail.is_empty() {
+            None
+        } else {
+            Some(detail)
+        },
+    });
+    outcome
 }
 
 async fn dispatch_emit(broker: Arc<Broker>, emit: EventsEmitParams) {
@@ -908,6 +1177,20 @@ async fn dispatch_emit(broker: Arc<Broker>, emit: EventsEmitParams) {
             )
         })
         .collect();
+    // While frozen (M4.3), buffer everything; resume flushes.
+    let paused = broker
+        .events_paused
+        .load(std::sync::atomic::Ordering::SeqCst);
+    if paused {
+        for (sub_id, _owner, _deb) in matches {
+            broker
+                .sub_buffers
+                .entry(sub_id)
+                .or_default()
+                .push(event.clone());
+        }
+        return;
+    }
     for (sub_id, owner_conn, debounce_ms) in matches {
         if debounce_ms == 0 {
             let dispatch = EventsDispatchParams {
@@ -936,6 +1219,11 @@ async fn dispatch_emit(broker: Arc<Broker>, emit: EventsEmitParams) {
                 let b = broker.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(debounce_ms)).await;
+                    // Frozen while waiting: keep buffered for resume flush.
+                    if b.events_paused.load(std::sync::atomic::Ordering::SeqCst) {
+                        b.sub_timer_active.insert(sub_id.clone(), false);
+                        return;
+                    }
                     let events = b
                         .sub_buffers
                         .get(&sub_id)
@@ -964,11 +1252,46 @@ async fn dispatch_emit(broker: Arc<Broker>, emit: EventsEmitParams) {
     }
 }
 
+/// Flush events buffered while the broker was frozen (M4.3 resume path).
+/// Each subscription with buffered events gets one coalesced dispatch.
+pub async fn flush_paused_events(broker: &Arc<Broker>) {
+    let subs: Vec<(String, String)> = broker
+        .subs
+        .iter()
+        .map(|e| (e.key().clone(), e.value().owner_conn.clone()))
+        .collect();
+    for (sub_id, owner_conn) in subs {
+        let events = broker
+            .sub_buffers
+            .get(&sub_id)
+            .map(|v| v.clone())
+            .unwrap_or_default();
+        if events.is_empty() {
+            continue;
+        }
+        if let Some(mut buf) = broker.sub_buffers.get_mut(&sub_id) {
+            buf.clear();
+        }
+        broker.sub_timer_active.insert(sub_id.clone(), false);
+        let dispatch = EventsDispatchParams {
+            subscription_id: sub_id,
+            events,
+        };
+        if let Ok(line) = serde_json::to_string(&RpcNotification::new(
+            "a2g.events.dispatch",
+            serde_json::to_value(dispatch).unwrap(),
+        )) {
+            broker.send_to_conn(&owner_conn, line).await;
+        }
+    }
+}
+
 /// Cleanup after a connection drops: purge app registration, fail pending
 /// calls with `-32005`, broadcast `session.disconnected`.
 pub async fn on_disconnect(broker: Arc<Broker>, conn_id: &str) {
     broker.senders.remove(conn_id);
     broker.last_seen.remove(conn_id);
+    broker.conn_trust.remove(conn_id);
     // Subscriptions owned by this connection are dropped.
     let owned: Vec<String> = broker
         .subs
@@ -998,6 +1321,17 @@ pub async fn on_disconnect(broker: Arc<Broker>, conn_id: &str) {
         }
         broker.registry.remove(&canonical);
         broker.undo_stacks.remove(&canonical);
+        // Drop stale focus pointers at the disconnected instance.
+        let dropped_focus: Vec<String> = broker
+            .focus
+            .iter()
+            .filter(|e| e.value() == &canonical)
+            .map(|e| e.key().clone())
+            .collect();
+        for app_id in dropped_focus {
+            broker.focus.remove(&app_id);
+        }
+        broker.notify_mcp_list_changed();
         // Fail pending invokes targeting it.
         let pending: Vec<(String, crate::broker::PendingInvoke)> = broker
             .pending_invokes
@@ -1008,10 +1342,12 @@ pub async fn on_disconnect(broker: Arc<Broker>, conn_id: &str) {
                     e.key().clone(),
                     crate::broker::PendingInvoke {
                         controller_conn: e.value().controller_conn.clone(),
+                        app_conn: e.value().app_conn.clone(),
                         original_id: e.value().original_id.clone(),
                         instance_uri: e.value().instance_uri.clone(),
                         responder: None,
                         is_mutating: false,
+                        started_at: e.value().started_at,
                     },
                 )
             })
@@ -1019,6 +1355,19 @@ pub async fn on_disconnect(broker: Arc<Broker>, conn_id: &str) {
         for (corr, p) in pending {
             broker.pending_invokes.remove(&corr);
             let err = RpcError::instance_disconnected(canonical.clone());
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "tool.result".into(),
+                agent_id: "broker".into(),
+                trust_level: "broker".into(),
+                target_uri: canonical.clone(),
+                action_id: None,
+                visual_mode: None,
+                status: Some("cancelled".into()),
+                duration_ms: None,
+                state_delta: None,
+                detail: Some("{\"code\":-32005}".into()),
+            });
             let out = RpcResponse {
                 jsonrpc: "2.0".into(),
                 id: p.original_id,

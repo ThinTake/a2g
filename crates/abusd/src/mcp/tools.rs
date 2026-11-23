@@ -39,7 +39,7 @@ pub fn meta_tools() -> Vec<Value> {
         tool(
             "agentbus_arrange_workspace",
             "Window/tiling control (Phase 5 — stubbed in Phase 1).",
-            json!({"type": "object", "properties": {"layout": {"type": "string"}}}),
+            json!({"type": "object", "properties": {"layout": "string"}}),
         ),
     ]
 }
@@ -48,14 +48,50 @@ fn tool(name: &str, description: &str, input_schema: Value) -> Value {
     json!({"name": name, "description": description, "inputSchema": input_schema})
 }
 
-/// Dispatch `tools/call {name, arguments}` against the live broker.
+/// Full tool list: 6 meta-tools + Tier-2 projections when opted in.
+pub fn list_tools(broker: &Broker, expose_focused: bool) -> Vec<Value> {
+    let mut out = meta_tools();
+    if expose_focused {
+        out.extend(crate::mcp::focused_tools::focused_tools(broker));
+    }
+    out
+}
+
+/// Legacy entry (unit tests): no Tier-2, `mcp-stdio` trust.
 pub async fn call_tool(broker: Arc<Broker>, params: Value) -> Result<Value, Value> {
+    call_tool_full(broker, params, false, "mcp-stdio").await
+}
+
+/// Shared `tools/call` implementation for stdio + HTTP (M4.4).
+pub async fn call_tool_full(
+    broker: Arc<Broker>,
+    params: Value,
+    expose_focused: bool,
+    trust: &str,
+) -> Result<Value, Value> {
+    // Freeze applies to MCP callers too (M4.3): fail closed, no queuing.
+    if broker.is_frozen() {
+        return Err(json!({"code": -32007, "message": "EmergencyStop"}));
+    }
     let name = params
         .get("name")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    // Tier-2 projected call.
+    if expose_focused {
+        if let Some((slug, tool_name)) = crate::mcp::focused_tools::split_projection(&name) {
+            let Some((canonical, _app_id)) =
+                crate::mcp::focused_tools::resolve_slug(&broker, &slug)
+            else {
+                return Err(
+                    json!({"code": -32005, "message": "InstanceDisconnected", "data": {"slug": slug}}),
+                );
+            };
+            return call_by_target(&broker, &canonical, &tool_name, &args, trust).await;
+        }
+    }
     match name.as_str() {
         "agentbus_list_apps" => {
             let apps: Vec<Value> = broker
@@ -133,73 +169,14 @@ pub async fn call_tool(broker: Arc<Broker>, params: Value) -> Result<Value, Valu
             let (canonical, tool_name) = broker
                 .resolve_target(&target)
                 .map_err(|e| json!({"code": e.code, "message": e.message}))?;
-            // Mirror router guards so MCP callers see identical errors.
-            let app = broker
-                .registry
-                .get(&canonical)
-                .ok_or(json!({"code": -32005, "message": "InstanceDisconnected"}))?;
-            let tool = app.tools.get(&tool_name).cloned().ok_or(
-                json!({"code": -32001, "message": format!("tool {tool_name} not mounted")}),
-            )?;
-            if let Some(guards) = args
-                .get("expectedStateRevisions")
-                .and_then(|v| v.as_object())
-            {
-                for (k, v) in guards {
-                    let uri = format!("{canonical}/states/{k}");
-                    if let Some(entry) = broker.states.get(&uri) {
-                        let expected = v.as_u64().unwrap_or(0);
-                        if entry.revision != expected {
-                            return Err(json!({"code": -32009, "message": "StateRevisionConflict",
-                                "data": {"expected": expected, "actual": entry.revision}}));
-                        }
-                    }
-                }
-            }
-            if let Err(d) = crate::broker::validate_arguments(&tool.input_schema, &arguments) {
-                return Err(
-                    json!({"code": -32602, "message": format!("arguments failed inputSchema: {d}")}),
-                );
-            }
-            // No GUI round-trip in embedded MCP mode: report what WOULD be forwarded
-            // after escalation so agents can verify policy before connecting a view.
-            let ctx = ExecutionContext {
-                agent_id: args
-                    .get("agentId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("mcp")
-                    .to_string(),
-                visual_mode: args.get("visualMode").and_then(|v| v.as_str()).and_then(
-                    |s| match s {
-                        "telegraph" => Some(VisualMode::Telegraph),
-                        "fast" => Some(VisualMode::Fast),
-                        "confirm" => Some(VisualMode::Confirm),
-                        "step_by_step" => Some(VisualMode::StepByStep),
-                        _ => None,
-                    },
-                ),
-                surface_policy: args
-                    .get("surfacePolicy")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| match s {
-                        "ensure_visible" => Some(SurfacePolicy::EnsureVisible),
-                        "focus_and_raise" => Some(SurfacePolicy::FocusAndRaise),
-                        "background" => Some(SurfacePolicy::Background),
-                        _ => None,
-                    }),
-                reason: args
-                    .get("reason")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
-            };
-            let escalated = crate::broker::policy::escalate(tool.tier, Some(ctx), "mcp");
-            Ok(json!({
-                "deferred": true,
-                "reason": "embedded MCP bridge has no GUI round-trip in Phase 1; use a2g.tool.invoke over IPC for live execution",
-                "resolvedInstance": canonical,
-                "tool": tool_name,
-                "executionContext": escalated,
-            }))
+            call_by_target(
+                &broker,
+                &canonical,
+                &tool_name,
+                &args_with(args, arguments),
+                trust,
+            )
+            .await
         }
         "agentbus_undo_action" => {
             let instance = args
@@ -226,6 +203,162 @@ pub async fn call_tool(broker: Arc<Broker>, params: Value) -> Result<Value, Valu
             "phase": "Phase 5",
             "reason": "window tiling lands in Phase 5; no window was moved",
         })),
-        other => Err(json!({"code": -32601, "message": format!("unknown tool {other}")})),
+        other => {
+            // Unknown name: if it looks like a Tier-2 name but the flag is off,
+            // say so explicitly (helps operators spot the missing flag).
+            if crate::mcp::focused_tools::split_projection(other).is_some() {
+                return Err(
+                    json!({"code": -32601, "message": "Tier-2 focused tools are disabled (restart abusd with --expose-focused-tools)"}),
+                );
+            }
+            Err(json!({"code": -32601, "message": format!("unknown tool {other}")}))
+        }
     }
+}
+
+fn args_with(args: Value, arguments: Value) -> Value {
+    let mut merged = args.as_object().cloned().unwrap_or_default();
+    merged.insert("arguments".into(), arguments);
+    Value::Object(merged)
+}
+
+/// Shared validation + policy + escalation path for one resolved tool.
+/// Used by both `agentbus_call_tool` and Tier-2 projected calls so MCP
+/// callers see identical errors to IPC (`-32001/-32005/-32006/-32009/-32602`).
+async fn call_by_target(
+    broker: &Broker,
+    canonical: &str,
+    tool_name: &str,
+    args: &Value,
+    trust: &str,
+) -> Result<Value, Value> {
+    // Mirror router guards so MCP callers see identical errors.
+    let app = broker
+        .registry
+        .get(canonical)
+        .ok_or(json!({"code": -32005, "message": "InstanceDisconnected"}))?;
+    let tool = app
+        .tools
+        .get(tool_name)
+        .cloned()
+        .ok_or(json!({"code": -32001, "message": format!("tool {tool_name} not mounted")}))?;
+    let app_id = app.manifest.app_id.clone();
+    let agent_id = args
+        .get("agentId")
+        .or_else(|| args.get("arguments").and_then(|a| a.get("agentId")))
+        .and_then(|v| v.as_str())
+        .unwrap_or("mcp")
+        .to_string();
+    drop(app);
+    // Declarative policy (M4.2): same matcher as IPC.
+    let decision = broker
+        .policy
+        .read()
+        .await
+        .evaluate(&agent_id, &app_id, tool_name, tool.tier);
+    if let crate::broker::policy::PolicyAction::Deny { rule, reason } = &decision.action {
+        broker.audit_struct(crate::security::audit::AuditEvent {
+            timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            event_type: "policy.deny".into(),
+            agent_id: agent_id.clone(),
+            trust_level: trust.into(),
+            target_uri: format!("{canonical}/tools/{tool_name}"),
+            action_id: None,
+            visual_mode: None,
+            status: Some("denied".into()),
+            duration_ms: Some(0),
+            state_delta: None,
+            detail: Some(format!("{{\"rule\":\"{rule}\",\"reason\":\"{reason}\"}}")),
+        });
+        return Err(
+            json!({"code": -32006, "message": "PermissionDenied", "data": {"rule": rule, "reason": reason}}),
+        );
+    }
+    let require_confirm = matches!(
+        decision.action,
+        crate::broker::policy::PolicyAction::RequireConfirm
+    );
+    if let Some(guards) = args
+        .get("expectedStateRevisions")
+        .or_else(|| {
+            args.get("arguments")
+                .and_then(|a| a.get("expectedStateRevisions"))
+        })
+        .and_then(|v| v.as_object())
+    {
+        for (k, v) in guards {
+            let uri = format!("{canonical}/states/{k}");
+            if let Some(entry) = broker.states.get(&uri) {
+                let expected = v.as_u64().unwrap_or(0);
+                if entry.revision != expected {
+                    return Err(json!({"code": -32009, "message": "StateRevisionConflict",
+                        "data": {"expected": expected, "actual": entry.revision}}));
+                }
+            }
+        }
+    }
+    let arguments = args.get("arguments").cloned().unwrap_or(json!({}));
+    if let Err(d) = crate::broker::validate_arguments(&tool.input_schema, &arguments) {
+        return Err(
+            json!({"code": -32602, "message": format!("arguments failed inputSchema: {d}")}),
+        );
+    }
+    // No GUI round-trip in embedded MCP mode: report what WOULD be forwarded
+    // after escalation so agents can verify policy before connecting a view.
+    let ctx = ExecutionContext {
+        agent_id: agent_id.clone(),
+        visual_mode: args
+            .get("visualMode")
+            .or_else(|| args.get("arguments").and_then(|a| a.get("visualMode")))
+            .and_then(|v| v.as_str())
+            .and_then(|s| match s {
+                "telegraph" => Some(VisualMode::Telegraph),
+                "fast" => Some(VisualMode::Fast),
+                "confirm" => Some(VisualMode::Confirm),
+                "step_by_step" => Some(VisualMode::StepByStep),
+                _ => None,
+            }),
+        surface_policy: args
+            .get("surfacePolicy")
+            .or_else(|| args.get("arguments").and_then(|a| a.get("surfacePolicy")))
+            .and_then(|v| v.as_str())
+            .and_then(|s| match s {
+                "ensure_visible" => Some(SurfacePolicy::EnsureVisible),
+                "focus_and_raise" => Some(SurfacePolicy::FocusAndRaise),
+                "background" => Some(SurfacePolicy::Background),
+                _ => None,
+            }),
+        reason: args
+            .get("reason")
+            .or_else(|| args.get("arguments").and_then(|a| a.get("reason")))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+    };
+    let mut escalated = crate::broker::policy::escalate(tool.tier, Some(ctx), "mcp");
+    if require_confirm {
+        escalated.visual_mode = Some(VisualMode::Confirm);
+    }
+    broker.audit_struct(crate::security::audit::AuditEvent {
+        timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        event_type: "tool.invoke".into(),
+        agent_id: agent_id.clone(),
+        trust_level: trust.into(),
+        target_uri: format!("{canonical}/tools/{tool_name}"),
+        action_id: None,
+        visual_mode: escalated
+            .visual_mode
+            .as_ref()
+            .map(|v| format!("{v:?}").to_lowercase()),
+        status: Some("deferred".into()),
+        duration_ms: None,
+        state_delta: None,
+        detail: None,
+    });
+    Ok(json!({
+        "deferred": true,
+        "reason": "embedded MCP bridge has no GUI round-trip in Phase 1; use a2g.tool.invoke over IPC for live execution",
+        "resolvedInstance": canonical,
+        "tool": tool_name,
+        "executionContext": escalated,
+    }))
 }

@@ -72,7 +72,19 @@ async fn run(cli: Cli, endpoint: &str, as_json: bool) -> i32 {
             DaemonCommand::Status => {
                 commands::daemon::daemon_status(&mut client, endpoint, as_json).await
             }
+            DaemonCommand::ReloadPolicy => {
+                commands::daemon::daemon_reload_policy(&mut client, as_json).await
+            }
         },
+        Commands::Audit { command } => match command {
+            AuditCommand::Tail { limit, agent } => {
+                commands::audit::audit_tail(limit, agent.as_deref(), as_json).await
+            }
+        },
+        Commands::Stop { reason } => {
+            commands::emergency::stop(&mut client, reason.as_deref(), as_json).await
+        }
+        Commands::Resume => commands::emergency::resume(&mut client, as_json).await,
         Commands::Window { command } => match command {
             WindowCommand::Snap { instance, zone } => {
                 commands::workspace::window_snap(&mut client, &instance, zone.as_str(), as_json)

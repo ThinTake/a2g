@@ -38,7 +38,8 @@ need to change.
 | `agentbus_arrange_workspace` | **stub**: `{deferred: true, phase: "Phase 5"}` — never moves a window |
 
 `--expose-focused-tools` Tier-2 mirroring (`app_<slug>__<tool>`) and
-`notifications/tools/list_changed` emission are Phase 5.
+`notifications/tools/list_changed` emission are Phase 4 — see `14-mcp-http-tier2.md`
+(HTTP endpoint `http://127.0.0.1:4121/mcp`, `--mcp-http-port`).
 
 ## Manual smoke test (PowerShell)
 

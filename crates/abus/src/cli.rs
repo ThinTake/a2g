@@ -81,6 +81,20 @@ pub enum Commands {
         #[command(subcommand)]
         command: DaemonCommand,
     },
+    /// Audit trail commands (Phase 4: `~/.local/state/agentbus/audit.jsonl`).
+    Audit {
+        #[command(subcommand)]
+        command: AuditCommand,
+    },
+    /// Freeze the broker NOW: cancel in-flight calls with -32007 (Phase 4).
+    /// Same effect as the global Emergency Stop hotkey.
+    Stop {
+        /// Human-readable reason recorded in the audit trail.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Resume normal operation after `abus stop` / Emergency Stop (Phase 4).
+    Resume,
     /// Single-window snap (Phase 5 deferred — surfaces the broker stub).
     Window {
         #[command(subcommand)]
@@ -124,6 +138,21 @@ pub enum EventsCommand {
 pub enum DaemonCommand {
     /// Ping the broker and print version, socket path, and app count.
     Status,
+    /// Reload `~/.config/agentbus/policy.toml` without restarting (Phase 4).
+    ReloadPolicy,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AuditCommand {
+    /// Print the last N audit records (`audit.jsonl`).
+    Tail {
+        /// How many records to show (default 20).
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Only records whose agent id contains this substring.
+        #[arg(long)]
+        agent: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]

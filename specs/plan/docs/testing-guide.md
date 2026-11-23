@@ -1,4 +1,4 @@
-# Testing guide — Phases 1–3
+# Testing guide — Phases 1–4
 
 Run everything from the repo root (`C:\Users\hardik\orca\projects\A2G`) in PowerShell.
 
@@ -15,15 +15,21 @@ pnpm install
 
 ```powershell
 cargo test --workspace
-# expected: 107 passed, 0 failed
+# expected: 0 failed
 #  a2g-protocol: 58 unit + 5 discovery + 5 schema + 4 uri
-#  abus: 5 unit + 1 cli_e2e (full register→ls→inspect→read→call→undo→tail→stubs→offline matrix)
-#  abusd lib: 10 (policy, undo, state_cache, events, heartbeat request shape)
+#  abus: 6 unit + 1 cli_e2e (full register→ls→inspect→read→call→undo→tail→stubs→offline matrix)
+#  abusd lib: 21 (policy escalation + policy engine, undo, state_cache, events,
+#    heartbeat request shape, audit rotation/tail, focused-tools slug, e-stop
+#    freeze, absolute state/config path pin)
 #  discovery: 2 (apps.list/inspect matrix + deferred stubs; stale-disconnect ownership)
 #  e2e_ipc: 1 (13-step full matrix, ~0.1 s)
 #  ipc_framing: 4, mcp_smoke: 3, real_ipc: 1 (named pipe on Windows)
 #  ws_auth: 8 (Origin/token matrix + register/apps.list over WS)
+#    NOTE: ws_auth mutates AGENTBUS_STATE_DIR process-wide; run it
+#    single-threaded if you see flakes: cargo test -p abusd --test ws_auth -- --test-threads=1
 #  liveness: 1 (answered pings keep alive, stale conns purged)
+#  security_and_mcp: 5 (policy deny + audit, e-stop cancel/resume,
+#    MCP HTTP auth + stdio parity, Tier-2 mirroring + calls, SSE list_changed)
 
 pnpm -r typecheck
 pnpm -r build

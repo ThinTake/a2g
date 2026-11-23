@@ -19,6 +19,13 @@ pub fn print_json_raw(value: &serde_json::Value) {
     println!("{}", serde_json::to_string(value).unwrap_or_default());
 }
 
+/// Generic human table with the given header columns.
+pub fn table(headers: impl IntoIterator<Item = &'static str>) -> Table {
+    let mut t = Table::new();
+    t.set_header(headers.into_iter().map(Cell::new).collect::<Vec<_>>());
+    t
+}
+
 /// Identity today: `owo-colors` already suppresses ANSI on non-TTY / `NO_COLOR`,
 /// and `comfy-table` handles width. Kept as a hook for future TTY styling.
 fn plain(s: &str) -> String {

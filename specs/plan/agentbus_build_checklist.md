@@ -29,14 +29,12 @@ A high-level build order to track implementation progress from MVP to full v0.2.
 - [x] React SDK hooks wrapper
 - [x] Minimal reference test app to validate end-to-end control
 
-## Phase 4: Events, Concurrency & Security Hardening
-- [ ] Bidirectional event pub/sub with pattern matching and debouncing
-- [ ] Optimistic state revision checks before tool execution
-- [ ] Long-running async job support with progress updates and cancellation
-- [ ] Local process attestation and transport trust tiers
-- [ ] Loopback WebSocket token and origin validation
-- [ ] Mandatory confirmation escalation for destructive tools
-- [ ] Local audit trail logging
+## Phase 4: Security Hardening (M4.1–M4.5)
+- [x] Structured audit trail (`audit.jsonl`, async writer, 20 MB rotation, `abus audit tail`)
+- [x] Declarative policy engine (`policy.toml`, allow/deny/require_confirm, `-32006`, live reload)
+- [x] Global Emergency Stop hotkey + broker freeze (`-32007`, `abus stop`/`resume`, event pause/flush)
+- [x] Northbound MCP Streamable HTTP (`:4121/mcp`, SSE) + Tier-2 dynamic focused-app tools
+- [x] Integration suite (`security_and_mcp.rs`: deny/audit, e-stop, HTTP auth/parity, Tier-2/SSE) + operator docs 11–14
 
 ## Phase 5: OS Windowing & Workspace Orchestration
 - [ ] Window surfacing policies (ensure visible, focus and raise, background)

@@ -23,6 +23,18 @@ struct Args {
     /// as-is and a warning is logged; otherwise the token file is reused/created.
     #[arg(long)]
     ws_token: Option<String>,
+    /// Loopback MCP Streamable HTTP port (127.0.0.1:<port>/mcp; 0 = ephemeral).
+    /// Env AGENTBUS_MCP_PORT wins when set.
+    #[arg(long, default_value_t = 4121)]
+    mcp_http_port: u16,
+    /// Mirror the `@focused` app's tools as native top-level MCP tools
+    /// (`app_<slug>__<tool>`) with `notifications/tools/list_changed` (M4.4).
+    #[arg(long)]
+    expose_focused_tools: bool,
+    /// Skip the global Emergency Stop hotkey thread (headless CI).
+    /// Also honored via AGENTBUS_NO_HOTKEY=1.
+    #[arg(long)]
+    no_hotkey: bool,
     /// Also expose `abusd mcp` subcommand form (same embedded bridge in Phase 1).
     #[command(subcommand)]
     command: Option<Command>,
@@ -32,6 +44,15 @@ struct Args {
 enum Command {
     /// Start the MCP stdio bridge (same as --mcp-stdio in Phase 1).
     Mcp,
+}
+
+fn resolve_mcp_port(cli: u16) -> u16 {
+    if let Ok(env_port) = std::env::var("AGENTBUS_MCP_PORT") {
+        if let Ok(p) = env_port.trim().parse::<u16>() {
+            return p;
+        }
+    }
+    cli
 }
 
 #[tokio::main]
@@ -46,8 +67,23 @@ async fn main() -> anyhow::Result<()> {
     let mcp_mode = args.mcp_stdio || matches!(args.command, Some(Command::Mcp));
     let broker = Broker::new();
 
+    // --- Phase 4 wiring: audit logger + policy (all modes incl. MCP stdio).
+    let audit_path = abusd::security::default_audit_path();
+    let logger = abusd::security::audit::AuditLogger::spawn(
+        audit_path.clone(),
+        abusd::security::audit::DEFAULT_MAX_BYTES,
+    );
+    broker.set_audit_logger(logger);
+    let policy_path = abusd::security::default_policy_path();
+    let policy_msg = broker.reload_policy(&policy_path).await;
+    tracing::info!("policy: {policy_msg}");
+
+    if args.no_hotkey {
+        std::env::set_var("AGENTBUS_NO_HOTKEY", "1");
+    }
+
     if mcp_mode {
-        abusd::mcp::run_stdio(broker).await?;
+        abusd::mcp::run_stdio_with(broker, args.expose_focused_tools).await?;
         return Ok(());
     }
 
@@ -67,6 +103,50 @@ async fn main() -> anyhow::Result<()> {
         "agentbus session token: {} (port {ws_port})",
         token_path.display()
     );
+
+    // MCP Streamable HTTP on 127.0.0.1:<port>/mcp (same token + Origin rules).
+    let mcp_port = resolve_mcp_port(args.mcp_http_port);
+    let bound_mcp = abusd::mcp::http::serve_mcp_http(
+        broker.clone(),
+        mcp_port,
+        ws_token.clone(),
+        args.expose_focused_tools,
+    )
+    .await?;
+    eprintln!("agentbus MCP HTTP: http://127.0.0.1:{bound_mcp}/mcp");
+
+    // Emergency-stop hotkey (best-effort; RPC `abus stop` always works).
+    if args.no_hotkey
+        || std::env::var("AGENTBUS_NO_HOTKEY")
+            .map(|v| v == "1")
+            .unwrap_or(false)
+    {
+        tracing::info!("emergency-stop hotkey disabled (--no-hotkey)");
+    } else {
+        abusd::security::emergency_stop::spawn_hotkey_listener(broker.clone());
+    }
+
+    // SIGHUP → policy reload (Unix only; Windows uses `abus daemon reload-policy`).
+    #[cfg(unix)]
+    {
+        let b = broker.clone();
+        tokio::spawn(async move {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut hup = match signal(SignalKind::hangup()) {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!("SIGHUP handler unavailable: {e}");
+                    return;
+                }
+            };
+            loop {
+                hup.recv().await;
+                let path = abusd::security::default_policy_path();
+                let msg = b.reload_policy(&path).await;
+                tracing::info!("SIGHUP: {msg}");
+            }
+        });
+    }
 
     let ws_broker = broker.clone();
     let ws_token_clone = ws_token.clone();
