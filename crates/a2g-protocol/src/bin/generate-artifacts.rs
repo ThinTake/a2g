@@ -47,6 +47,9 @@ fn main() {
     write_schema::<a2g_protocol::StateReadResult>(&root, "StateReadResult");
     write_schema::<a2g_protocol::EventsSubscribeParams>(&root, "EventsSubscribeParams");
     write_schema::<a2g_protocol::EventsDispatchParams>(&root, "EventsDispatchParams");
+    write_schema::<a2g_protocol::AppsListResult>(&root, "AppsListResult");
+    write_schema::<a2g_protocol::AppsInspectResult>(&root, "AppsInspectResult");
+    write_schema::<a2g_protocol::DeferredResult>(&root, "DeferredResult");
     write_schema::<a2g_protocol::RpcRequest>(&root, "RpcRequest");
     write_schema::<a2g_protocol::RpcResponse>(&root, "RpcResponse");
     write_schema::<a2g_protocol::A2gUri>(&root, "A2gUri");
@@ -75,6 +78,9 @@ fn main() {
     export::<a2g_protocol::StateReadResult>(&gen, "StateReadResult.ts");
     export::<a2g_protocol::EventsSubscribeParams>(&gen, "EventsSubscribeParams.ts");
     export::<a2g_protocol::EventsDispatchParams>(&gen, "EventsDispatchParams.ts");
+    export::<a2g_protocol::AppsListResult>(&gen, "AppsListResult.ts");
+    export::<a2g_protocol::AppsInspectResult>(&gen, "AppsInspectResult.ts");
+    export::<a2g_protocol::DeferredResult>(&gen, "DeferredResult.ts");
     export::<a2g_protocol::WindowGeometryState>(&gen, "WindowGeometryState.ts");
 
     println!("artifacts written to schemas/ and packages/core/src/generated/");

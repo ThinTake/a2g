@@ -48,7 +48,9 @@ assert!(uri.matches_pattern("a2g://studio.j2v.editor/*/tools/timeline.*"));
   `ExecutionContext`, `AppInstanceManifest`, `Capabilities`.
 - `methods.rs`: typed params/results for `session.register`, `capabilities.patch`,
   `tool.invoke` (+`expectedStateRevisions`), sync `completed` / async `accepted`,
-  `tool.undo/progress/cancel`, `state.read/delta/snapshot`, `events.subscribe/emit/dispatch`, `session.ping`.
+  `tool.undo/progress/cancel`, `state.read/delta/snapshot`, `events.subscribe/emit/dispatch`, `session.ping`,
+  plus Phase-2 discovery: `apps.list/inspect` (`AppSummary`, `AppsInspectParams/Result`)
+  and Phase-5 deferred stubs (`WindowSnapParams`, `WorkspaceTile/RestoreParams`, `DeferredResult`).
 - `window.rs`: `LogicalRect`, `DisplayInfo`, `WindowGeometryState`, `SnapZone`,
   `WorkspaceLayoutPreset`, `WindowLifecycleState` (consumed in Phase 5; needed now for manifests).
 - `state.rs`: `Rfc6902PatchOperation` (`test`-op failure = resync trigger).
@@ -68,5 +70,5 @@ impl — the TS output is still correct (`unknown`), only the derive needs the h
 ## How to test
 
 ```powershell
-cargo test -p a2g-protocol   # 59 tests: uri round-trips, wildcard table, spec fixtures, all 10 errors, NDJSON compactness
+cargo test -p a2g-protocol   # 72 tests: uri round-trips, wildcard table, spec fixtures, all 10 errors, NDJSON compactness, discovery/deferred wire types
 ```

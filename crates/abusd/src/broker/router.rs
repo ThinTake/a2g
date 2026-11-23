@@ -274,6 +274,114 @@ async fn handle_request(broker: Arc<Broker>, conn_id: String, req: RpcRequest) {
         "a2g.session.ping" => {
             reply(&broker, &conn_id, id, Ok(serde_json::json!({"ok": true}))).await;
         }
+        "a2g.apps.list" => {
+            let apps: Vec<AppSummary> = broker
+                .registry
+                .iter()
+                .map(|e| {
+                    let a = e.value();
+                    AppSummary {
+                        instance_uri: a.canonical.clone(),
+                        app_id: Some(a.manifest.app_id.clone()),
+                        trust_tier: a.trust_tier.clone(),
+                        pid: a.verified_pid,
+                        window_title: a.manifest.window_title.clone(),
+                        focused: a.manifest.focused,
+                        tool_count: a.tools.len(),
+                        state_count: a.states_meta.len(),
+                        event_count: a.events_meta.len(),
+                        window_bounds: a
+                            .manifest
+                            .window_geometry
+                            .as_ref()
+                            .and_then(|g| serde_json::to_value(&g.bounds).ok()),
+                    }
+                })
+                .collect();
+            let result = AppsListResult { apps };
+            reply(
+                &broker,
+                &conn_id,
+                id,
+                Ok(serde_json::to_value(result).unwrap()),
+            )
+            .await;
+        }
+        "a2g.apps.inspect" => {
+            let parsed: Result<AppsInspectParams, _> = serde_json::from_value(params);
+            let parsed = match parsed {
+                Ok(p) => p,
+                Err(e) => {
+                    reply(
+                        &broker,
+                        &conn_id,
+                        id,
+                        Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            match resolve_inspect_instance(&broker, &parsed.instance_uri) {
+                Some(canonical) => match broker.registry.get(&canonical) {
+                    Some(app) => {
+                        let result = AppsInspectResult {
+                            instance_uri: canonical,
+                            tools: app.tools.values().cloned().collect(),
+                            states: app.states_meta.values().cloned().collect(),
+                            events: app.events_meta.values().cloned().collect(),
+                        };
+                        reply(
+                            &broker,
+                            &conn_id,
+                            id,
+                            Ok(serde_json::to_value(result).unwrap()),
+                        )
+                        .await;
+                    }
+                    None => {
+                        reply(
+                            &broker,
+                            &conn_id,
+                            id,
+                            Err(RpcError::instance_disconnected(canonical)),
+                        )
+                        .await
+                    }
+                },
+                None => {
+                    reply(
+                        &broker,
+                        &conn_id,
+                        id,
+                        Err(RpcError::instance_disconnected(parsed.instance_uri)),
+                    )
+                    .await
+                }
+            }
+        }
+        "a2g.window.snap" => {
+            let out =
+                DeferredResult::phase5("window snapping lands in Phase 5; no window was moved");
+            reply(
+                &broker,
+                &conn_id,
+                id,
+                Ok(serde_json::to_value(out).unwrap()),
+            )
+            .await;
+        }
+        "a2g.workspace.tile" | "a2g.workspace.restore" => {
+            let out =
+                DeferredResult::phase5("workspace tiling lands in Phase 5; no window was moved");
+            reply(
+                &broker,
+                &conn_id,
+                id,
+                Ok(serde_json::to_value(out).unwrap()),
+            )
+            .await;
+        }
         other => {
             reply(
                 &broker,
@@ -541,6 +649,41 @@ fn instance_of_state_uri(uri: &str) -> Option<String> {
         &parsed.app_id,
         &parsed.instance_id,
     ))
+}
+
+/// Resolve an `a2g.apps.inspect` `instanceUri` argument to a canonical
+/// `a2g://app/instance` key. Accepts:
+/// - `a2g://app/instance` (exact registry key),
+/// - `a2g://app/@focused` (focused-instance alias),
+/// - bare `appId` (focused instance for that app).
+fn resolve_inspect_instance(broker: &Broker, input: &str) -> Option<String> {
+    let s = input.trim();
+    if let Some(rest) = s.strip_prefix("a2g://") {
+        let mut parts = rest.split('/');
+        let app_id = parts.next().unwrap_or("");
+        if app_id.is_empty() {
+            return None;
+        }
+        let instance_id = parts.next().unwrap_or("");
+        if instance_id.is_empty() {
+            // `a2g://app` — focused instance for that app.
+            return broker.focus.get(app_id).map(|v| v.clone());
+        }
+        // `a2g://app/instance` (+ optional trailing path, ignored).
+        return broker.resolve_instance(app_id, instance_id);
+    }
+    if !s.is_empty() {
+        // Bare appId fallback (matches MCP `agentbus_inspect_app` behavior).
+        if let Some(v) = broker.focus.get(s) {
+            return Some(v.clone());
+        }
+        return broker
+            .registry
+            .iter()
+            .find(|e| e.value().manifest.app_id == s)
+            .map(|e| e.key().clone());
+    }
+    None
 }
 
 async fn request_snapshot(broker: &Broker, app_conn: &str, uri: String) {

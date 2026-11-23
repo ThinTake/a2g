@@ -1,0 +1,221 @@
+//! Discovery RPCs (Phase 2 gap closure): `a2g.apps.list`, `a2g.apps.inspect`
+//! (exact, `@focused`, bare appId, unknown → `-32005`), and the Phase-5
+//! deferred window/workspace stubs. In-memory dispatch via `handle_line`,
+//! same pattern as `e2e_ipc.rs`.
+
+use std::time::Duration;
+
+use a2g_protocol::*;
+use abusd::broker::router::handle_line;
+use abusd::broker::Broker;
+use serde_json::json;
+use tokio::sync::mpsc;
+
+async fn recv_value(rx: &mut mpsc::Receiver<String>) -> serde_json::Value {
+    let line = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("timed out waiting for line")
+        .expect("sender dropped");
+    serde_json::from_str(&line).expect("valid JSON line")
+}
+
+async fn request(
+    broker: std::sync::Arc<Broker>,
+    conn: &str,
+    id: &str,
+    method: &str,
+    params: serde_json::Value,
+    ctrl_rx: &mut mpsc::Receiver<String>,
+) -> serde_json::Value {
+    let line = serde_json::to_string(&RpcRequest::new(id, method, params)).unwrap();
+    handle_line(broker, conn.to_string(), line).await;
+    // handle_request spawns its own task; read until our id arrives.
+    loop {
+        let v = recv_value(ctrl_rx).await;
+        if v.get("id") == Some(&json!(id)) {
+            return v;
+        }
+    }
+}
+
+fn manifest() -> AppInstanceManifest {
+    AppInstanceManifest {
+        protocol_version: "0.2.0".into(),
+        app_id: "studio.j2v.editor".into(),
+        app_name: "J2V".into(),
+        app_version: Some("0.9.0".into()),
+        instance_id: "win-1".into(),
+        pid: 34912,
+        window_title: "Launch".into(),
+        focused: true,
+        window_geometry: None,
+        capabilities: Capabilities {
+            tools: vec![GuiToolSchema {
+                name: "timeline.seek".into(),
+                description: "seek".into(),
+                tier: CapabilityTier::Mutate,
+                default_visual_mode: VisualMode::Telegraph,
+                execution_mode: Some(ExecutionMode::Sync),
+                undoable: true,
+                target_element_hint: None,
+                input_schema: json!({"type": "object"}),
+                output_schema: None,
+            }],
+            states: vec![StateMountSchema {
+                name: "timeline.selection".into(),
+                uri: "a2g://studio.j2v.editor/win-1/states/timeline.selection".into(),
+                description: "sel".into(),
+                schema: json!({"type": "object"}),
+                revision: 14,
+                initial_snapshot: json!({"playheadMs": 2400}),
+            }],
+            events: vec![],
+        },
+    }
+}
+
+#[tokio::test]
+async fn discovery_list_inspect_and_deferred_stubs() {
+    let broker = Broker::with_options(None, Duration::from_secs(60), Duration::from_secs(60));
+    let (app_tx, mut app_rx) = mpsc::channel::<String>(64);
+    let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<String>(64);
+    broker.senders.insert("app".to_string(), app_tx);
+    broker.senders.insert("ctrl".to_string(), ctrl_tx);
+
+    // Register.
+    handle_line(
+        broker.clone(),
+        "app".into(),
+        serde_json::to_string(&RpcRequest::new(
+            "reg-01",
+            "a2g.session.register",
+            json!({"manifest": manifest()}),
+        ))
+        .unwrap(),
+    )
+    .await;
+    let reg = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let v = recv_value(&mut app_rx).await;
+            if v.get("id") == Some(&json!("reg-01")) {
+                return v;
+            }
+        }
+    })
+    .await
+    .expect("register reply");
+    assert_eq!(reg["result"]["registered"], json!(true));
+
+    // apps.list projects the registry.
+    let list = request(
+        broker.clone(),
+        "ctrl",
+        "apps-1",
+        "a2g.apps.list",
+        json!({}),
+        &mut ctrl_rx,
+    )
+    .await;
+    let apps = list["result"]["apps"].as_array().unwrap();
+    assert_eq!(apps.len(), 1);
+    assert_eq!(
+        apps[0]["instanceUri"],
+        json!("a2g://studio.j2v.editor/win-1")
+    );
+    assert_eq!(apps[0]["toolCount"], json!(1));
+    assert_eq!(apps[0]["stateCount"], json!(1));
+    assert_eq!(apps[0]["pid"], json!(34912));
+
+    // apps.inspect: exact canonical URI.
+    let insp = request(
+        broker.clone(),
+        "ctrl",
+        "insp-1",
+        "a2g.apps.inspect",
+        json!({"instanceUri": "a2g://studio.j2v.editor/win-1"}),
+        &mut ctrl_rx,
+    )
+    .await;
+    assert_eq!(
+        insp["result"]["instanceUri"],
+        json!("a2g://studio.j2v.editor/win-1")
+    );
+    assert_eq!(insp["result"]["tools"][0]["name"], json!("timeline.seek"));
+
+    // apps.inspect: @focused alias resolves broker-side.
+    let insp_f = request(
+        broker.clone(),
+        "ctrl",
+        "insp-2",
+        "a2g.apps.inspect",
+        json!({"instanceUri": "a2g://studio.j2v.editor/@focused"}),
+        &mut ctrl_rx,
+    )
+    .await;
+    assert_eq!(
+        insp_f["result"]["instanceUri"],
+        json!("a2g://studio.j2v.editor/win-1")
+    );
+
+    // apps.inspect: bare appId falls back to the focused instance.
+    let insp_b = request(
+        broker.clone(),
+        "ctrl",
+        "insp-3",
+        "a2g.apps.inspect",
+        json!({"instanceUri": "studio.j2v.editor"}),
+        &mut ctrl_rx,
+    )
+    .await;
+    assert_eq!(
+        insp_b["result"]["instanceUri"],
+        json!("a2g://studio.j2v.editor/win-1")
+    );
+
+    // apps.inspect: unknown instance → -32005.
+    let insp_x = request(
+        broker.clone(),
+        "ctrl",
+        "insp-4",
+        "a2g.apps.inspect",
+        json!({"instanceUri": "a2g://nope.app/win-9"}),
+        &mut ctrl_rx,
+    )
+    .await;
+    assert_eq!(insp_x["error"]["code"], json!(-32005));
+
+    // Window/workspace stubs: deferred Phase 5, never a fake success.
+    for (id, method, params) in [
+        (
+            "w-1",
+            "a2g.window.snap",
+            json!({"instance": "a2g://studio.j2v.editor/win-1", "zone": "left-half"}),
+        ),
+        (
+            "w-2",
+            "a2g.workspace.tile",
+            json!({"preset": "main-and-stack", "instances": ["a2g://studio.j2v.editor/win-1"]}),
+        ),
+        (
+            "w-3",
+            "a2g.workspace.restore",
+            json!({"snapshot": "pre-agent-session"}),
+        ),
+    ] {
+        let r = request(broker.clone(), "ctrl", id, method, params, &mut ctrl_rx).await;
+        assert_eq!(r["result"]["deferred"], json!(true));
+        assert_eq!(r["result"]["phase"], json!("Phase 5"));
+    }
+
+    // Unknown method still → -32601.
+    let unk = request(
+        broker.clone(),
+        "ctrl",
+        "unk-1",
+        "a2g.nope.method",
+        json!({}),
+        &mut ctrl_rx,
+    )
+    .await;
+    assert_eq!(unk["error"]["code"], json!(-32601));
+}

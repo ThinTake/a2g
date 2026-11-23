@@ -15,9 +15,11 @@ codegen binary; the real `@agentbus/core` package lands in Phase 3.
 
 ```powershell
 cargo test --workspace
-# expected: 77 passed, 0 failed
-#  a2g-protocol: 50 unit + 5 schema + 4 uri
+# expected: 96 passed, 0 failed
+#  a2g-protocol: 58 unit + 5 discovery + 5 schema + 4 uri
+#  abus: 5 unit + 1 cli_e2e (full register→ls→inspect→read→call→undo→tail→stubs→offline matrix)
 #  abusd lib: 9 (policy, undo, state_cache, events)
+#  discovery: 1 (apps.list/inspect matrix + deferred stubs)
 #  e2e_ipc: 1 (13-step full matrix, ~0.1 s)
 #  ipc_framing: 4, mcp_smoke: 3, real_ipc: 1 (named pipe on Windows)
 ```
@@ -43,8 +45,22 @@ cargo test -p abusd --test real_ipc
 # real OS IPC: register + ping over \\.\pipe\agentbus-test-<pid>-v1 (Windows)
 # or a temp-dir Unix socket (Linux/macOS). Proves framing + accept loop, not just logic.
 
+cargo test -p abusd --test discovery
+# apps.list projection, inspect exact/@focused/bare-appId, unknown → -32005,
+# window/workspace deferred Phase-5 shape, unknown method → -32601
+
 cargo test -p abusd --test mcp_smoke
 # 6 tool names exact, empty list, arrange stub shape, read round-trip + -32001
+```
+
+```powershell
+cargo test -p abus --test cli_e2e -- --nocapture
+# THE Phase-2 test. Spawns abusd on an isolated endpoint, connects a mock app,
+# then drives the real `abus` binary: apps ls → inspect (@focused) → state read →
+# call (inline/@file/stdin) → -32602 → -32009 → -32004 → undo top → re-undo -32004 →
+# events tail --json line → window/workspace deferred → daemon status → offline exit 2.
+# NOTE: children run via spawn_blocking (see 06-cli.md); never call Command::assert()
+# inline on the test thread or the in-process broker starves.
 ```
 
 ## 3. Hygiene gates (CI runs these too)

@@ -15,10 +15,10 @@ A high-level build order to track implementation progress from MVP to full v0.2.
 - [x] Northbound MCP bridge with the 6 core meta-tools
 
 ## Phase 2: Developer CLI (`abus`)
-- [ ] List connected application instances and status
-- [ ] Inspect mounted tools, states, and events for an app
-- [ ] Manually invoke tools and trigger undo from the terminal
-- [ ] Tail live events and state updates across apps
+- [x] List connected application instances and status
+- [x] Inspect mounted tools, states, and events for an app
+- [x] Manually invoke tools and trigger undo from the terminal
+- [x] Tail live events and state updates across apps
 
 ## Phase 3: Client SDK & Visual Synchronizer
 - [ ] Core client SDK for connecting apps to the broker

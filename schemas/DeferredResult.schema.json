@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Deferred Phase-5 shape: never a fake success. Real tiling lands in Phase 5.",
+  "properties": {
+    "deferred": {
+      "type": "boolean"
+    },
+    "phase": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "deferred",
+    "phase",
+    "reason"
+  ],
+  "title": "DeferredResult",
+  "type": "object"
+}

@@ -3,11 +3,31 @@ name = "abus"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "AgentBus CLI (Phase 1 stub — full commands land in Phase 2)."
+description = "AgentBus CLI — inspect, invoke, undo, and tail live abusd sessions from the terminal."
 
 [[bin]]
 name = "abus"
 path = "src/main.rs"
 
 [dependencies]
+a2g-protocol = { workspace = true }
 clap = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+comfy-table = { workspace = true }
+owo-colors = { workspace = true }
+directories = { workspace = true }
+anyhow = { workspace = true }
+futures = { workspace = true }
+bytes = { workspace = true }
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+tokio = { workspace = true }
+serde_json = { workspace = true }
+futures = { workspace = true }
+tokio-util = { workspace = true }
+abusd = { path = "../abusd" }

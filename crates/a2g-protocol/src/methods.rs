@@ -289,3 +289,100 @@ pub struct EventsDispatchParams {
 pub struct SessionPingResult {
     pub ok: bool,
 }
+
+// ---------- a2g.apps.list / a2g.apps.inspect (controller discovery, Phase 2) ----------
+
+/// One row of `a2g.apps.list`: projected from the live `ConnectedApp` registry.
+/// `state` mirrors the app lifecycle label (`connected` while registered);
+/// `windowBounds` carries the manifest geometry bounds when known.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct AppSummary {
+    #[serde(rename = "instanceUri")]
+    pub instance_uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "appId")]
+    pub app_id: Option<String>,
+    #[serde(default, rename = "trustTier")]
+    pub trust_tier: String,
+    pub pid: u32,
+    #[serde(default, rename = "windowTitle")]
+    pub window_title: String,
+    pub focused: bool,
+    #[serde(default, rename = "toolCount")]
+    pub tool_count: usize,
+    #[serde(default, rename = "stateCount")]
+    pub state_count: usize,
+    #[serde(default, rename = "eventCount")]
+    pub event_count: usize,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "windowBounds"
+    )]
+    #[ts(type = "unknown")]
+    pub window_bounds: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct AppsListResult {
+    pub apps: Vec<AppSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct AppsInspectParams {
+    #[serde(rename = "instanceUri")]
+    pub instance_uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct AppsInspectResult {
+    #[serde(rename = "instanceUri")]
+    pub instance_uri: String,
+    pub tools: Vec<GuiToolSchema>,
+    pub states: Vec<StateMountSchema>,
+    pub events: Vec<EventTopicSchema>,
+}
+
+// ---------- a2g.window.* / a2g.workspace.* (Phase 5 deferred stubs) ----------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct WindowSnapParams {
+    pub instance: String,
+    pub zone: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct WorkspaceTileParams {
+    pub preset: String,
+    pub instances: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct WorkspaceRestoreParams {
+    pub snapshot: String,
+}
+
+/// Deferred Phase-5 shape: never a fake success. Real tiling lands in Phase 5.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct DeferredResult {
+    pub deferred: bool,
+    pub phase: String,
+    pub reason: String,
+}
+
+impl DeferredResult {
+    pub fn phase5(reason: impl Into<String>) -> Self {
+        Self {
+            deferred: true,
+            phase: "Phase 5".into(),
+            reason: reason.into(),
+        }
+    }
+}

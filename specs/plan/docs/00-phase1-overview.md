@@ -9,7 +9,7 @@
 |---|---|
 | `crates/a2g-protocol` | Pure wire types: `A2gUri` + wildcard matching, JSON-RPC 2.0 envelopes, all §4 schemas, typed §5–7 payloads, window schemas, error codes `-32001…-32010`, `generate-artifacts` bin |
 | `crates/abusd` | Broker daemon: IPC transport (Unix socket + Windows Named Pipe), NDJSON framing (16 MB cap), heartbeat/liveness, `AppRegistry` + `@focused`, `capabilities.patch`, `tool.invoke/undo/cancel` routing with per-instance FIFO + `inputSchema` validation + destructive escalation, LIFO undo, `StateCache` + `snapshot` resync, `EventBus` glob + debounce + dispatch, `--mcp-stdio` / `mcp` bridge with the 6 Tier-1 meta-tools |
-| `crates/abus` | Stub binary (`--help` only). Real subcommands are Phase 2. |
+| `crates/abus` | Full CLI (`apps ls`, `inspect [--schema]`, `state read`, `call [--args,@file,-]`, `undo`, `events tail`, `daemon status`, `window snap`, `workspace tile/restore`). Cross-platform NDJSON client, `--json`/`--socket` globals, exit codes 0/1/2. |
 | `schemas/` + `packages/core/src/generated/` | GENERATED — `schemars` JSON Schema (Draft 2020-12) + `ts-rs` TypeScript. Never hand-edit; regenerate via `cargo run -p a2g-protocol --bin generate-artifacts`. |
 
 ## Milestone → code map

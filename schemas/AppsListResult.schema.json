@@ -1,0 +1,73 @@
+{
+  "$defs": {
+    "AppSummary": {
+      "description": "One row of `a2g.apps.list`: projected from the live `ConnectedApp` registry.\n`state` mirrors the app lifecycle label (`connected` while registered);\n`windowBounds` carries the manifest geometry bounds when known.",
+      "properties": {
+        "appId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "eventCount": {
+          "default": 0,
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "focused": {
+          "type": "boolean"
+        },
+        "instanceUri": {
+          "type": "string"
+        },
+        "pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stateCount": {
+          "default": 0,
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "toolCount": {
+          "default": 0,
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trustTier": {
+          "default": "",
+          "type": "string"
+        },
+        "windowBounds": true,
+        "windowTitle": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instanceUri",
+        "pid",
+        "focused"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "apps": {
+      "items": {
+        "$ref": "#/$defs/AppSummary"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "apps"
+  ],
+  "title": "AppsListResult",
+  "type": "object"
+}
