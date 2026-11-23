@@ -439,8 +439,27 @@ async fn cli_e2e_full() {
     tail.kill().await.ok();
     let _ = tail.wait().await;
 
-    // 7. window snap / workspace tile+restore → deferred Phase 5, exit 0.
-    let snap = stdout_json(jargs(
+    // 7. Phase 5 live window/workspace surface.
+    // `list-displays` is live on Windows, `-32008` stub elsewhere.
+    #[cfg(windows)]
+    {
+        let displays = stdout_json(jargs(&endpoint, &["window", "list-displays"])).await;
+        let arr = displays["displays"].as_array().expect("displays array");
+        assert!(!arr.is_empty(), "expected at least one display");
+        assert!(arr.iter().any(|d| d["isPrimary"] == json!(true)));
+    }
+    #[cfg(not(windows))]
+    {
+        run_abus(jargs(&endpoint, &["window", "list-displays"]))
+            .await
+            .failure()
+            .code(1)
+            .stderr(predicates::str::contains("-32008"));
+    }
+
+    // The mock app's pid (34912) has no real HWND: snap fails honestly with
+    // -32008 (no fake success, no deferred stub).
+    run_abus(jargs(
         &endpoint,
         &[
             "window",
@@ -449,11 +468,13 @@ async fn cli_e2e_full() {
             "left-half",
         ],
     ))
-    .await;
-    assert_eq!(snap["deferred"], json!(true));
-    assert_eq!(snap["phase"], json!("Phase 5"));
+    .await
+    .failure()
+    .code(1)
+    .stderr(predicates::str::contains("-32008"));
 
-    let tile = stdout_json(jargs(
+    // One slot with main-and-stack needs ≥2 windows → caller bug -32602.
+    run_abus(jargs(
         &endpoint,
         &[
             "workspace",
@@ -462,15 +483,24 @@ async fn cli_e2e_full() {
             "a2g://studio.j2v.editor/win-1",
         ],
     ))
-    .await;
-    assert_eq!(tile["deferred"], json!(true));
+    .await
+    .failure()
+    .code(1)
+    .stderr(predicates::str::contains("-32602"));
 
-    let restore = stdout_json(jargs(
+    // Unknown snapshot → -32001 on every platform.
+    run_abus(jargs(
         &endpoint,
         &["workspace", "restore", "pre-agent-session"],
     ))
-    .await;
-    assert_eq!(restore["deferred"], json!(true));
+    .await
+    .failure()
+    .code(1)
+    .stderr(predicates::str::contains("-32001"));
+
+    // No snapshots stored yet → empty list, exit 0.
+    let snaps = stdout_json(jargs(&endpoint, &["workspace", "snapshots"])).await;
+    assert_eq!(snaps["snapshots"], json!([]));
 
     // daemon status --json.
     let status = stdout_json(jargs(&endpoint, &["daemon", "status"])).await;
@@ -492,11 +522,6 @@ async fn cli_e2e_full() {
     srv.abort();
     #[cfg(unix)]
     {
-        let _ = std::fs::remove_dir_all(
-            std::path::Path::new(&endpoint)
-                .parent()
-                .unwrap()
-                .to_path_buf(),
-        );
+        let _ = std::fs::remove_dir_all(std::path::Path::new(&endpoint).parent().unwrap());
     }
 }

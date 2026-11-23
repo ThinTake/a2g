@@ -346,26 +346,129 @@ pub struct AppsInspectResult {
     pub events: Vec<EventTopicSchema>,
 }
 
-// ---------- a2g.window.* / a2g.workspace.* (Phase 5 deferred stubs) ----------
+// ---------- a2g.window.* / a2g.workspace.* (Phase 5 live) ----------
 
+/// Semantic snap request (§10.3). Accepts both `targetInstance` (preferred)
+/// and legacy `instance`; old `{instance, zone}` payloads still parse.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[ts(export)]
 pub struct WindowSnapParams {
-    pub instance: String,
+    #[serde(rename = "targetInstance", alias = "instance")]
+    pub target_instance: String,
     pub zone: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "displayId")]
+    pub display_id: Option<String>,
+    #[serde(default = "default_gap", rename = "gapPx")]
+    pub gap_px: f64,
+    #[serde(default = "default_true")]
+    pub focus: bool,
+    #[serde(default = "default_true")]
+    pub animate: bool,
 }
 
+fn default_gap() -> f64 {
+    8.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Explicit geometry / lifecycle request (§10.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct WindowConfigureParams {
+    #[serde(rename = "targetInstance", alias = "instance")]
+    pub target_instance: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<crate::window::LogicalRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<crate::window::WindowLifecycleState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "alwaysOnTop"
+    )]
+    pub always_on_top: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "displayId")]
+    pub display_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub animate: bool,
+}
+
+/// One tiling slot (§10.4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct TileSlot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(rename = "targetInstance", alias = "instance")]
+    pub target_instance: String,
+    #[serde(default)]
+    pub focus: bool,
+}
+
+/// Tile request (§10.4). Accepts both `layout` (preferred) and legacy
+/// `preset`; legacy `{preset, instances[]}` maps each instance to a slot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[ts(export)]
 pub struct WorkspaceTileParams {
-    pub preset: String,
-    pub instances: Vec<String>,
+    #[serde(default, alias = "preset")]
+    pub layout: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "displayId")]
+    pub display_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratios: Option<Vec<f64>>,
+    #[serde(default = "default_gap", rename = "gapPx")]
+    pub gap_px: f64,
+    #[serde(default, rename = "minimizeOthers")]
+    pub minimize_others: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "saveSnapshotAs"
+    )]
+    pub save_snapshot_as: Option<String>,
+    #[serde(default)]
+    pub slots: Vec<TileSlot>,
+    /// Legacy shape: `{preset, instances[]}`. Kept for back-compat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instances: Option<Vec<String>>,
+}
+
+impl WorkspaceTileParams {
+    /// Normalized slots: explicit `slots` win; legacy `instances` map to
+    /// `slot-i` roles in order.
+    pub fn normalized_slots(&self) -> Vec<TileSlot> {
+        if !self.slots.is_empty() {
+            return self.slots.clone();
+        }
+        self.instances
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(i, target_instance)| TileSlot {
+                role: Some(format!("slot-{i}")),
+                target_instance,
+                focus: false,
+            })
+            .collect()
+    }
+
+    /// Effective layout name (legacy callers pass `preset`).
+    pub fn effective_layout(&self) -> &str {
+        &self.layout
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[ts(export)]
 pub struct WorkspaceRestoreParams {
-    pub snapshot: String,
+    #[serde(rename = "snapshotId", alias = "snapshot")]
+    pub snapshot_id: String,
 }
 
 /// Deferred Phase-5 shape: never a fake success. Real tiling lands in Phase 5.

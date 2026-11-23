@@ -1,0 +1,63 @@
+{
+  "$defs": {
+    "LogicalRect": {
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "bounds": {
+      "$ref": "#/$defs/LogicalRect"
+    },
+    "displayId": {
+      "type": "string"
+    },
+    "isPrimary": {
+      "type": "boolean"
+    },
+    "name": {
+      "type": "string"
+    },
+    "scaleFactor": {
+      "format": "double",
+      "type": "number"
+    },
+    "workArea": {
+      "$ref": "#/$defs/LogicalRect"
+    }
+  },
+  "required": [
+    "displayId",
+    "name",
+    "isPrimary",
+    "scaleFactor",
+    "bounds",
+    "workArea"
+  ],
+  "title": "DisplayInfo",
+  "type": "object"
+}

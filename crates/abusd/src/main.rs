@@ -173,12 +173,8 @@ async fn main() -> anyhow::Result<()> {
     }
     #[allow(unreachable_code)]
     {
-        // Fallback (e.g. Windows Unix-socket path): try unix listener.
-        #[cfg(windows)]
-        {
-            return Err(anyhow::anyhow!(
-                "pipe endpoint required on Windows (got {endpoint})"
-            ));
-        }
+        // Unreachable: Windows returns from the pipe branch above, unix from
+        // the socket branch. Kept as a typed tail so all targets compile.
+        return Err(anyhow::anyhow!("no IPC transport for endpoint {endpoint}"));
     }
 }

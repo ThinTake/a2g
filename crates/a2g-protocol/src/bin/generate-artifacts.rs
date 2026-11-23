@@ -54,6 +54,12 @@ fn main() {
     write_schema::<a2g_protocol::RpcResponse>(&root, "RpcResponse");
     write_schema::<a2g_protocol::A2gUri>(&root, "A2gUri");
     write_schema::<a2g_protocol::WindowGeometryState>(&root, "WindowGeometryState");
+    write_schema::<a2g_protocol::WindowSnapParams>(&root, "WindowSnapParams");
+    write_schema::<a2g_protocol::WindowConfigureParams>(&root, "WindowConfigureParams");
+    write_schema::<a2g_protocol::WorkspaceTileParams>(&root, "WorkspaceTileParams");
+    write_schema::<a2g_protocol::WorkspaceRestoreParams>(&root, "WorkspaceRestoreParams");
+    write_schema::<a2g_protocol::TileSlot>(&root, "TileSlot");
+    write_schema::<a2g_protocol::DisplayInfo>(&root, "DisplayInfo");
 
     // TypeScript projections via ts-rs.
     let gen = root
@@ -82,6 +88,11 @@ fn main() {
     export::<a2g_protocol::AppsInspectResult>(&gen, "AppsInspectResult.ts");
     export::<a2g_protocol::DeferredResult>(&gen, "DeferredResult.ts");
     export::<a2g_protocol::WindowGeometryState>(&gen, "WindowGeometryState.ts");
+    export::<a2g_protocol::WindowSnapParams>(&gen, "WindowSnapParams.ts");
+    export::<a2g_protocol::WindowConfigureParams>(&gen, "WindowConfigureParams.ts");
+    export::<a2g_protocol::WorkspaceTileParams>(&gen, "WorkspaceTileParams.ts");
+    export::<a2g_protocol::WorkspaceRestoreParams>(&gen, "WorkspaceRestoreParams.ts");
+    export::<a2g_protocol::TileSlot>(&gen, "TileSlot.ts");
 
     println!("artifacts written to schemas/ and packages/core/src/generated/");
 }

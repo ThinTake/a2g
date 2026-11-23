@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One tiling slot (§10.4).",
+  "properties": {
+    "focus": {
+      "default": false,
+      "type": "boolean"
+    },
+    "role": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "targetInstance": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "targetInstance"
+  ],
+  "title": "TileSlot",
+  "type": "object"
+}

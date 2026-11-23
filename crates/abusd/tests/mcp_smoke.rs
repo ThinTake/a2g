@@ -23,7 +23,7 @@ fn six_meta_tools_exact_names() {
 }
 
 #[tokio::test]
-async fn mcp_list_apps_empty_and_arrange_deferred() {
+async fn mcp_arrange_workspace_is_live() {
     let broker = Broker::new();
     let apps = tools::call_tool(
         broker.clone(),
@@ -32,14 +32,31 @@ async fn mcp_list_apps_empty_and_arrange_deferred() {
     .await
     .unwrap();
     assert_eq!(apps["apps"].as_array().unwrap().len(), 0);
-    let arrange = tools::call_tool(
-        broker,
+    // Empty tile (no slots) is a caller bug → -32602, never a fake success
+    // and never the old deferred stub.
+    let err = tools::call_tool(
+        broker.clone(),
         serde_json::json!({"name": "agentbus_arrange_workspace", "arguments": {"layout": "grid-2x2"}}),
     )
     .await
+    .expect_err("slot-less tile must error");
+    assert_eq!(err["code"], serde_json::json!(-32602));
+    // Snapshot store starts empty.
+    let snaps = tools::call_tool(
+        broker.clone(),
+        serde_json::json!({"name": "agentbus_arrange_workspace", "arguments": {"action": "list_snapshots"}}),
+    )
+    .await
     .unwrap();
-    assert_eq!(arrange["deferred"], serde_json::json!(true));
-    assert_eq!(arrange["phase"], serde_json::json!("Phase 5"));
+    assert_eq!(snaps["snapshots"], serde_json::json!([]));
+    // Unknown snapshot → -32001.
+    let err = tools::call_tool(
+        broker,
+        serde_json::json!({"name": "agentbus_arrange_workspace", "arguments": {"snapshotId": "nope"}}),
+    )
+    .await
+    .expect_err("unknown snapshot must error");
+    assert_eq!(err["code"], serde_json::json!(-32001));
 }
 
 #[tokio::test]

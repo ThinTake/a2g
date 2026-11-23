@@ -34,7 +34,6 @@ async fn real_unix_socket_register_and_ping() {
         .send(serde_json::to_string(&reg).unwrap())
         .await
         .unwrap();
-    let mut saw_register = false;
     let deadline = tokio::time::sleep(Duration::from_secs(10));
     tokio::pin!(deadline);
     loop {
@@ -47,12 +46,10 @@ async fn real_unix_socket_register_and_ping() {
                 let v: serde_json::Value = serde_json::from_str(&line).unwrap();
                 assert_eq!(v["id"], serde_json::json!("r1"));
                 assert_eq!(v["result"]["registered"], serde_json::json!(true));
-                saw_register = true;
                 break;
             }
         }
     }
-    assert!(saw_register);
     // Ping request → {ok:true} (may interleave with ping notifications; skip those).
     let ping = serde_json::json!({"jsonrpc": "2.0", "id": "p1", "method": "a2g.session.ping"});
     framed

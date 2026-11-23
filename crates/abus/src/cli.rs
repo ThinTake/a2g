@@ -95,12 +95,12 @@ pub enum Commands {
     },
     /// Resume normal operation after `abus stop` / Emergency Stop (Phase 4).
     Resume,
-    /// Single-window snap (Phase 5 deferred — surfaces the broker stub).
+    /// Single-window control (`a2g.window.*`, Phase 5 live on Windows).
     Window {
         #[command(subcommand)]
         command: WindowCommand,
     },
-    /// Multi-app workspace commands (Phase 5 deferred — surfaces the broker stub).
+    /// Multi-app workspace commands (`a2g.workspace.*`, Phase 5 live on Windows).
     Workspace {
         #[command(subcommand)]
         command: WorkspaceCommand,
@@ -157,31 +157,88 @@ pub enum AuditCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum WindowCommand {
-    /// Snap a window to a zone (Phase 5 deferred).
+    /// Query connected monitors, scale factors, and usable work areas
+    /// (`a2g.window.list_displays`).
+    ListDisplays,
+    /// Snap a window to a semantic zone (`a2g.window.snap`).
     Snap {
-        /// Instance URI.
+        /// Instance URI (accepts `@focused`, e.g. `a2g://studio.j2v.editor/@focused`).
         instance: String,
         /// Snap zone.
         #[arg(value_enum)]
         zone: SnapZoneArg,
+        /// Display id (default: the window's current display, else primary).
+        #[arg(long)]
+        display: Option<String>,
+        /// Gap in device-independent pixels.
+        #[arg(long, default_value_t = 8.0)]
+        gap_px: f64,
+        /// Focus the window after snapping.
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        focus: bool,
+        /// Request animated move (best-effort on Win32).
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        animate: bool,
+    },
+    /// Set exact bounds / lifecycle / always-on-top (`a2g.window.configure`).
+    Configure {
+        /// Instance URI (accepts `@focused`).
+        instance: String,
+        /// Exact bounds as `x,y,WxH` in DIPs (e.g. `12,36,1260,1368`).
+        #[arg(long)]
+        bounds: Option<String>,
+        /// Lifecycle state.
+        #[arg(long, value_enum)]
+        state: Option<WindowStateArg>,
+        /// Focus (`--focused`) or unfocus (`--focused=false`) the window.
+        #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
+        focused: Option<bool>,
+        /// Toggle always-on-top.
+        #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
+        always_on_top: Option<bool>,
+        /// Display id hint.
+        #[arg(long)]
+        display: Option<String>,
+        /// Request animated move (best-effort on Win32).
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        animate: bool,
     },
 }
 
 #[derive(Subcommand, Debug)]
 pub enum WorkspaceCommand {
-    /// Tile instances with a preset (Phase 5 deferred).
+    /// Tile instances with a preset (`a2g.workspace.tile`).
     Tile {
         /// Layout preset.
         #[arg(value_enum)]
         preset: TilePresetArg,
-        /// Instance URIs to tile.
+        /// Instance URIs to tile (accept `@focused` entries).
         instances: Vec<String>,
+        /// Display id (default: primary).
+        #[arg(long)]
+        display: Option<String>,
+        /// Width ratios as `a,b` (e.g. `0.65,0.35`); default is even split
+        /// (65/35 for main-and-stack).
+        #[arg(long)]
+        ratios: Option<String>,
+        /// Gap in device-independent pixels.
+        #[arg(long, default_value_t = 8.0)]
+        gap_px: f64,
+        /// Minimize every window not in the layout (default off — it can
+        /// hide the terminal you are typing in).
+        #[arg(long)]
+        minimize_others: bool,
+        /// Snapshot name for later `workspace restore` (default `auto-<epoch>`).
+        #[arg(long)]
+        save_snapshot_as: Option<String>,
     },
-    /// Restore a workspace snapshot (Phase 5 deferred).
+    /// Restore a workspace snapshot (`a2g.workspace.restore`).
     Restore {
-        /// Snapshot name.
+        /// Snapshot name (or `auto-<epoch>` id from a previous tile).
         snapshot: String,
     },
+    /// List stored workspace snapshot ids (`a2g.workspace.list_snapshots`).
+    Snapshots,
 }
 
 #[derive(ValueEnum, Clone, Debug)]
@@ -290,6 +347,26 @@ impl TilePresetArg {
             Self::MainAndStack => "main-and-stack",
             Self::Grid2x2 => "grid-2x2",
             Self::PipCompanion => "pip-companion",
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Debug)]
+pub enum WindowStateArg {
+    #[value(name = "normal")]
+    Normal,
+    #[value(name = "minimized")]
+    Minimized,
+    #[value(name = "maximized")]
+    Maximized,
+}
+
+impl WindowStateArg {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Minimized => "minimized",
+            Self::Maximized => "maximized",
         }
     }
 }

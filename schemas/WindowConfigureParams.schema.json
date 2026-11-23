@@ -1,0 +1,96 @@
+{
+  "$defs": {
+    "LogicalRect": {
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "WindowLifecycleState": {
+      "enum": [
+        "normal",
+        "minimized",
+        "maximized",
+        "fullscreen",
+        "pip",
+        "hidden"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Explicit geometry / lifecycle request (§10.3).",
+  "properties": {
+    "alwaysOnTop": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "animate": {
+      "default": true,
+      "type": "boolean"
+    },
+    "bounds": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LogicalRect"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "displayId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "focused": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "state": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WindowLifecycleState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "targetInstance": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "targetInstance"
+  ],
+  "title": "WindowConfigureParams",
+  "type": "object"
+}

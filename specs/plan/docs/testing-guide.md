@@ -1,4 +1,4 @@
-# Testing guide — Phases 1–4
+# Testing guide — Phases 1–5
 
 Run everything from the repo root (`C:\Users\hardik\orca\projects\A2G`) in PowerShell.
 
@@ -16,14 +16,16 @@ pnpm install
 ```powershell
 cargo test --workspace
 # expected: 0 failed
-#  a2g-protocol: 58 unit + 5 discovery + 5 schema + 4 uri
-#  abus: 6 unit + 1 cli_e2e (full register→ls→inspect→read→call→undo→tail→stubs→offline matrix)
+#  a2g-protocol: 60 unit + 5 discovery + 5 schema + 4 uri
+#  abus: 7 unit + 1 cli_e2e (full register→ls→inspect→read→call→undo→tail→window/tile/restore→offline matrix)
 #  abusd lib: 21 (policy escalation + policy engine, undo, state_cache, events,
 #    heartbeat request shape, audit rotation/tail, focused-tools slug, e-stop
 #    freeze, absolute state/config path pin)
-#  discovery: 2 (apps.list/inspect matrix + deferred stubs; stale-disconnect ownership)
+#  discovery: 2 (apps.list/inspect matrix + window live matrix; stale-disconnect ownership)
 #  e2e_ipc: 1 (13-step full matrix, ~0.1 s)
-#  ipc_framing: 4, mcp_smoke: 3, real_ipc: 1 (named pipe on Windows)
+#  ipc_framing: 4, mcp_smoke: 3 (arrange_workspace live), real_ipc: 1 (named pipe on Windows)
+#  window_engine: 13 (10 snap zones + 5 presets + clamping + arity; all platforms)
+#  win32_integration: 4 (displays/HWND shapes on Windows; -32008 stub pins off Windows)
 #  ws_auth: 8 (Origin/token matrix + register/apps.list over WS)
 #    NOTE: ws_auth mutates AGENTBUS_STATE_DIR process-wide; run it
 #    single-threaded if you see flakes: cargo test -p abusd --test ws_auth -- --test-threads=1
@@ -60,10 +62,25 @@ cargo test -p abusd --test real_ipc
 
 cargo test -p abusd --test discovery
 # apps.list projection, inspect exact/@focused/bare-appId, unknown → -32005,
-# window/workspace deferred Phase-5 shape, unknown method → -32601
+# window snap → -32008 (fake HWND), tile arity → -32602 (Windows) /
+# -32008 (stub), restore unknown → -32001, list_snapshots empty,
+# list_displays live (Windows) / -32008 (stub), unknown method → -32601
 
 cargo test -p abusd --test mcp_smoke
-# 6 tool names exact, empty list, arrange stub shape, read round-trip + -32001
+# 6 tool names exact, empty list, arrange_workspace live (slot-less → -32602,
+# list_snapshots → [], unknown snapshot → -32001), read round-trip + -32001
+
+cargo test -p abusd --test window_engine
+# THE Phase-5 math gate. 10 snap zones pinned + G=0 halves + spec §10.4
+# split-horizontal numbers + remainder absorption + vertical transpose +
+# main-and-stack fill + grid non-overlap + PiP corner + arity/ratios errors +
+# ratio normalization + min-size clamp + HiDPI fixture. Runs on Linux CI too.
+
+cargo test -p abusd --test win32_integration
+# Windows: list_displays sanity (≥1, primary, workArea ⊆ bounds, scale range),
+# resolve(current pid) never panics, bogus-HWND apply errors cleanly.
+# Non-Windows: stub returns -32008 for all 5 methods + all window RPCs
+# with the exact stub message.
 ```
 
 ```powershell
@@ -71,7 +88,8 @@ cargo test -p abus --test cli_e2e -- --nocapture
 # THE Phase-2 test. Spawns abusd on an isolated endpoint, connects a mock app,
 # then drives the real `abus` binary: apps ls → inspect (@focused) → state read →
 # call (inline/@file/stdin) → -32602 → -32009 → -32004 → undo top → re-undo -32004 →
-# events tail --json line → window/workspace deferred → daemon status → offline exit 2.
+# events tail --json line → window list-displays (live/-32008) → snap -32008 →
+# tile -32602 → restore -32001 → snapshots [] → daemon status → offline exit 2.
 # NOTE: children run via spawn_blocking (see 06-cli.md); never call Command::assert()
 # inline on the test thread or the in-process broker starves.
 ```
@@ -85,6 +103,16 @@ cargo run -p a2g-protocol --bin generate-artifacts
 git status --porcelain schemas/ packages/core/src/generated/
 # ^ must print NOTHING (no drift). If it prints files, commit the regenerated output
 # in the SAME commit as the protocol change (atomic protocol change rule).
+```
+
+Linux cross-compile (needs a Linux toolchain — this box has none, use WSL2):
+
+```powershell
+wsl bash -lc "cd /mnt/c/Users/hardik/orca/projects/A2G && CARGO_TARGET_DIR=~/a2g-target ~/.cargo/bin/cargo check --workspace --all-targets"
+wsl bash -lc "cd /mnt/c/Users/hardik/orca/projects/A2G && CARGO_TARGET_DIR=~/a2g-target ~/.cargo/bin/cargo clippy --workspace --all-targets -- -D warnings"
+# WSL /tmp is tiny (linker Bus error when full) — use ~/a2g-target, never /tmp.
+# Known pre-existing fixes this gate caught: abusd/src/main.rs tail-expression
+# (unix-only type error), cli_e2e to_path_buf, real_ipc saw_register (new-rustc lints).
 ```
 
 ## 4. Manual daemon test (two shells)
@@ -122,10 +150,34 @@ see `05-mcp-bridge.md` for the three one-liners (`initialize`, `tools/list`,
   current cached revision (read it first with `a2g.state.read`).
 - `-32004` where you expected success → something newer (any mutating call or a
   human-origin delta) superseded your `actionId`. Only the stack top is undoable.
-- `tools/call` over MCP returning `deferred: true` → correct Phase 1 behavior,
-  not a bug. Live execution goes over `a2g.tool.invoke` IPC.
+- `tools/call` over MCP returning `deferred: true` → correct Phase 1 behavior
+  for `agentbus_call_tool`, not a bug. Live execution goes over
+  `a2g.tool.invoke` IPC. (`agentbus_arrange_workspace` IS live since Phase 5.)
+- Window `-32008` with `Target window HWND/handle not found` → the registered
+  pid has no visible top-level window (headless mock, background broker
+  process, UWP frame-host mismatch). The broker is honest: register the pid
+  that actually owns the HWND.
+- Window `-32008` with the stub message on Linux/macOS → correct: OS window
+  management is Windows-only in Phase 5. Test the math via `window_engine`
+  instead.
 
-## 6. After changing `a2g-protocol`
+## 6. Live window smoke (Windows, throwaway windows only)
+
+Full runbook: `specs/plan/docs/15-window-management.md` + `16-workspace-tiling.md`.
+Short version — start the daemon, register two throwaway windows by pid
+(see `cli_e2e` mock-app pattern or a Node `net.connect(pipe)` holder; the
+registration dies with the connection, so hold it open), then:
+
+```powershell
+.\target\debug\abus.exe window list-displays
+.\target\debug\abus.exe --json window snap <uri-1> left-half
+.\target\debug\abus.exe --json workspace tile split-horizontal <uri-1> <uri-2> --gap-px 10 --save-snapshot-as pre-agent-session
+.\target\debug\abus.exe workspace snapshots
+.\target\debug\abus.exe --json workspace restore pre-agent-session
+.\target\debug\abus.exe audit tail --limit 6   # window.snap/tile/restore records
+```
+
+## 7. After changing `a2g-protocol`
 
 1. `cargo run -p a2g-protocol --bin generate-artifacts`
 2. `cargo test --workspace` (protocol + broker + drift-sensitive tests)

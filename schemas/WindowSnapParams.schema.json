@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Semantic snap request (§10.3). Accepts both `targetInstance` (preferred)\nand legacy `instance`; old `{instance, zone}` payloads still parse.",
+  "properties": {
+    "animate": {
+      "default": true,
+      "type": "boolean"
+    },
+    "displayId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "focus": {
+      "default": true,
+      "type": "boolean"
+    },
+    "gapPx": {
+      "default": 8.0,
+      "format": "double",
+      "type": "number"
+    },
+    "targetInstance": {
+      "type": "string"
+    },
+    "zone": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "targetInstance",
+    "zone"
+  ],
+  "title": "WindowSnapParams",
+  "type": "object"
+}

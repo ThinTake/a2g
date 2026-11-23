@@ -38,8 +38,17 @@ pub fn meta_tools() -> Vec<Value> {
         ),
         tool(
             "agentbus_arrange_workspace",
-            "Window/tiling control (Phase 5 — stubbed in Phase 1).",
-            json!({"type": "object", "properties": {"layout": "string"}}),
+            "Window/tiling control: snap one window (zone), tile many (layout+slots), restore a snapshot, or list snapshots.",
+            json!({"type": "object", "properties": {
+                "action": {"type": "string"},
+                "targetInstance": {"type": "string"}, "zone": {"type": "string"},
+                "displayId": {"type": "string"}, "gapPx": {"type": "number"},
+                "focus": {"type": "boolean"}, "animate": {"type": "boolean"},
+                "layout": {"type": "string"}, "slots": {"type": "array"},
+                "instances": {"type": "array"}, "ratios": {"type": "array"},
+                "minimizeOthers": {"type": "boolean"}, "saveSnapshotAs": {"type": "string"},
+                "snapshotId": {"type": "string"}
+            }}),
         ),
     ]
 }
@@ -198,11 +207,7 @@ pub async fn call_tool_full(
                 ),
             }
         }
-        "agentbus_arrange_workspace" => Ok(json!({
-            "deferred": true,
-            "phase": "Phase 5",
-            "reason": "window tiling lands in Phase 5; no window was moved",
-        })),
+        "agentbus_arrange_workspace" => arrange_workspace(&broker, &args, trust).await,
         other => {
             // Unknown name: if it looks like a Tier-2 name but the flag is off,
             // say so explicitly (helps operators spot the missing flag).
@@ -212,6 +217,109 @@ pub async fn call_tool_full(
                 );
             }
             Err(json!({"code": -32601, "message": format!("unknown tool {other}")}))
+        }
+    }
+}
+
+/// Phase 5 live implementation of `agentbus_arrange_workspace` (§10).
+/// One tool, four operations (shared `crate::window::execute_*` core with
+/// the `a2g.window.*` / `a2g.workspace.*` RPCs so both surfaces agree):
+/// - `{"zone", ...}` → `a2g.window.snap` (single-window snap);
+/// - `{"snapshotId"}` → `a2g.workspace.restore`;
+/// - `{"action": "list_snapshots"}` → snapshot id list;
+/// - otherwise → `a2g.workspace.tile` (`layout` + `slots[]`, or legacy
+///   `preset` + `instances[]`).
+async fn arrange_workspace(
+    broker: &Arc<Broker>,
+    args: &Value,
+    trust: &str,
+) -> Result<Value, Value> {
+    if broker.is_frozen() {
+        return Err(json!({"code": -32007, "message": "EmergencyStop"}));
+    }
+    let agent_id = args
+        .get("agentId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("mcp")
+        .to_string();
+    let audit = |event: &str, target: String, status: &str, detail: Option<String>| {
+        broker.audit_struct(crate::security::audit::AuditEvent {
+            timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            event_type: event.into(),
+            agent_id: agent_id.clone(),
+            trust_level: trust.into(),
+            target_uri: target,
+            action_id: None,
+            visual_mode: None,
+            status: Some(status.into()),
+            duration_ms: None,
+            state_delta: None,
+            detail,
+        });
+    };
+    if args.get("action").and_then(|v| v.as_str()) == Some("list_snapshots") {
+        return Ok(json!({"snapshots": broker.snapshots.list()}));
+    }
+    let has_tile_keys = ["layout", "preset", "slots", "instances", "ratios"]
+        .iter()
+        .any(|k| args.get(k).is_some());
+    if args.get("zone").is_some() {
+        let params: WindowSnapParams = serde_json::from_value(args.clone())
+            .map_err(|e| json!({"code": -32602, "message": format!("invalid snap params: {e}")}))?;
+        let target = params.target_instance.clone();
+        return match crate::window::execute_snap(broker, &params) {
+            Ok(v) => {
+                audit("window.snap", target, "completed", None);
+                Ok(v)
+            }
+            Err(e) => {
+                audit(
+                    "window.snap",
+                    target,
+                    "error",
+                    Some(format!("{{\"code\":{}}}", e.code)),
+                );
+                Err(json!({"code": e.code, "message": e.message, "data": e.data}))
+            }
+        };
+    }
+    if !has_tile_keys && (args.get("snapshotId").is_some() || args.get("snapshot").is_some()) {
+        let params: WorkspaceRestoreParams = serde_json::from_value(args.clone()).map_err(
+            |e| json!({"code": -32602, "message": format!("invalid restore params: {e}")}),
+        )?;
+        let snap = params.snapshot_id.clone();
+        return match crate::window::execute_restore(broker, &params) {
+            Ok(v) => {
+                audit("workspace.restore", snap, "completed", None);
+                Ok(v)
+            }
+            Err(e) => {
+                audit(
+                    "workspace.restore",
+                    snap,
+                    "error",
+                    Some(format!("{{\"code\":{}}}", e.code)),
+                );
+                Err(json!({"code": e.code, "message": e.message, "data": e.data}))
+            }
+        };
+    }
+    let params: WorkspaceTileParams = serde_json::from_value(args.clone())
+        .map_err(|e| json!({"code": -32602, "message": format!("invalid tile params: {e}")}))?;
+    let layout = params.effective_layout().to_string();
+    match crate::window::execute_tile(broker, &params) {
+        Ok(v) => {
+            audit("workspace.tile", layout, "completed", Some(v.to_string()));
+            Ok(v)
+        }
+        Err(e) => {
+            audit(
+                "workspace.tile",
+                layout,
+                "error",
+                Some(format!("{{\"code\":{}}}", e.code)),
+            );
+            Err(json!({"code": e.code, "message": e.message, "data": e.data}))
         }
     }
 }

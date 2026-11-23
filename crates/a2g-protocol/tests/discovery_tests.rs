@@ -87,13 +87,42 @@ fn window_workspace_params_round_trip() {
     let snap: WindowSnapParams =
         serde_json::from_value(json!({"instance": "a2g://a/b", "zone": "left-half"})).unwrap();
     assert_eq!(snap.zone, "left-half");
+    assert_eq!(snap.target_instance, "a2g://a/b");
+    assert_eq!(snap.gap_px, 8.0);
+    assert!(snap.focus);
+    // New shape with explicit options.
+    let snap2: WindowSnapParams = serde_json::from_value(json!({
+        "targetInstance": "a2g://a/b", "zone": "right-half",
+        "displayId": "display-primary", "gapPx": 10.0,
+        "focus": false, "animate": false,
+    }))
+    .unwrap();
+    assert_eq!(snap2.display_id.as_deref(), Some("display-primary"));
+    assert!(!snap2.focus);
     let tile: WorkspaceTileParams =
         serde_json::from_value(json!({"preset": "main-and-stack", "instances": ["a2g://a/b"]}))
             .unwrap();
-    assert_eq!(tile.instances.len(), 1);
+    assert_eq!(tile.effective_layout(), "main-and-stack");
+    assert_eq!(tile.normalized_slots().len(), 1);
+    // New shape passes through.
+    let tile2: WorkspaceTileParams = serde_json::from_value(json!({
+        "layout": "split-horizontal", "gapPx": 10.0,
+        "slots": [{"role": "left", "targetInstance": "a2g://a/b", "focus": true}],
+    }))
+    .unwrap();
+    assert_eq!(tile2.normalized_slots()[0].target_instance, "a2g://a/b");
     let restore: WorkspaceRestoreParams =
         serde_json::from_value(json!({"snapshot": "pre-agent-session"})).unwrap();
-    assert_eq!(restore.snapshot, "pre-agent-session");
+    assert_eq!(restore.snapshot_id, "pre-agent-session");
+    let restore2: WorkspaceRestoreParams =
+        serde_json::from_value(json!({"snapshotId": "pre-agent-session"})).unwrap();
+    assert_eq!(restore2.snapshot_id, "pre-agent-session");
+    // Configure params accept the spec shape.
+    let cfg: WindowConfigureParams = serde_json::from_value(json!({
+        "targetInstance": "a2g://a/b", "state": "minimized", "focused": true,
+    }))
+    .unwrap();
+    assert_eq!(cfg.state, Some(WindowLifecycleState::Minimized));
 }
 
 #[test]

@@ -40,14 +40,14 @@ A high-level build order to track implementation progress from MVP to full v0.2.
 - [x] Northbound MCP Streamable HTTP (`:4121/mcp`, SSE) + Tier-2 dynamic focused-app tools
 - [x] Integration suite (`security_and_mcp.rs`: deny/audit, e-stop, HTTP auth/parity, Tier-2/SSE) + operator docs 11–14
 
-## Phase 5: OS Windowing & Workspace Orchestration
+## Phase 5: OS Windowing & Workspace Orchestration (M5.1–M5.6, live on Windows)
 
-- [ ] Window surfacing policies (ensure visible, focus and raise, background)
-- [ ] Global Emergency Stop hotkey wired to in-flight cancellation
-- [ ] Display topology discovery and window lifecycle events
-- [ ] Single-window semantic snapping and geometry control
-- [ ] Multi-app workspace tiling layouts and snapshot restoration
-- [ ] Optional focused-app dynamic tool injection for MCP
+- [x] Platform seam: `OsWindowAdapter` trait + `WindowError → -32008` mapping (`crates/abusd/src/window/adapter.rs`); non-Windows stub returns the exact `"OS window management is not yet supported on this platform"` message
+- [x] Win32 read path: display enumeration (DPI-aware work areas), PID→HWND resolution, `a2g.window.list_displays` + `abus window list-displays`
+- [x] Pure-Rust tiling engine: 10 snap zones, 5 layout presets per §10.4, ratio splits, min-size clamping (`window/engine.rs`, 13 tests on all platforms)
+- [x] Single-window control + surface-policy hook: `a2g.window.snap`/`configure`, `ensure_visible`/`focus_and_raise`/`background` in the invoke loop, freeze-first + app self-only guard, audit records
+- [x] Multi-app tiling + snapshots + live MCP: `a2g.workspace.tile`/`restore`/`list_snapshots`, snapshot-then-arrange with partial-failure replies, `agentbus_arrange_workspace` (snap/tile/restore/list)
+- [x] CLI un-stubbing + verification: live `abus window|workspace` arms, `window_engine.rs` + `win32_integration.rs`, legacy `cli_e2e`/`discovery`/`mcp_smoke` updated, full gates + WSL Linux check + live two-window smoke, operator docs 15–16
 
 ## Phase 6: Native Management Studio (`apps/studio` with Rune)
 

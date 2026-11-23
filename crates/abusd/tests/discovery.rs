@@ -75,7 +75,7 @@ fn manifest() -> AppInstanceManifest {
 }
 
 #[tokio::test]
-async fn discovery_list_inspect_and_deferred_stubs() {
+async fn discovery_list_inspect_and_window_live() {
     let broker = Broker::with_options(None, Duration::from_secs(60), Duration::from_secs(60));
     let (app_tx, mut app_rx) = mpsc::channel::<String>(64);
     let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<String>(64);
@@ -184,28 +184,77 @@ async fn discovery_list_inspect_and_deferred_stubs() {
     .await;
     assert_eq!(insp_x["error"]["code"], json!(-32005));
 
-    // Window/workspace stubs: deferred Phase 5, never a fake success.
-    for (id, method, params) in [
-        (
-            "w-1",
-            "a2g.window.snap",
-            json!({"instance": "a2g://studio.j2v.editor/win-1", "zone": "left-half"}),
-        ),
-        (
-            "w-2",
-            "a2g.workspace.tile",
-            json!({"preset": "main-and-stack", "instances": ["a2g://studio.j2v.editor/win-1"]}),
-        ),
-        (
-            "w-3",
-            "a2g.workspace.restore",
-            json!({"snapshot": "pre-agent-session"}),
-        ),
-    ] {
-        let r = request(broker.clone(), "ctrl", id, method, params, &mut ctrl_rx).await;
-        assert_eq!(r["result"]["deferred"], json!(true));
-        assert_eq!(r["result"]["phase"], json!("Phase 5"));
-    }
+    // Window/workspace are live (Phase 5), never a fake success.
+    // The registered app uses a fake pid (no real HWND): snap fails honestly
+    // with -32008 on every platform (NotFound on Windows, stub elsewhere).
+    let snap = request(
+        broker.clone(),
+        "ctrl",
+        "w-1",
+        "a2g.window.snap",
+        json!({"instance": "a2g://studio.j2v.editor/win-1", "zone": "left-half"}),
+        &mut ctrl_rx,
+    )
+    .await;
+    assert_eq!(snap["error"]["code"], json!(-32008));
+
+    // Single-slot main-and-stack needs ≥2 windows: -32602 on Windows (live
+    // engine runs before any OS call), -32008 on the non-Windows stub
+    // (display enumeration fails first).
+    let tile = request(
+        broker.clone(),
+        "ctrl",
+        "w-2",
+        "a2g.workspace.tile",
+        json!({"preset": "main-and-stack", "instances": ["a2g://studio.j2v.editor/win-1"]}),
+        &mut ctrl_rx,
+    )
+    .await;
+    #[cfg(windows)]
+    assert_eq!(tile["error"]["code"], json!(-32602));
+    #[cfg(not(windows))]
+    assert_eq!(tile["error"]["code"], json!(-32008));
+
+    // Unknown snapshot → -32001 everywhere.
+    let restore = request(
+        broker.clone(),
+        "ctrl",
+        "w-3",
+        "a2g.workspace.restore",
+        json!({"snapshot": "pre-agent-session"}),
+        &mut ctrl_rx,
+    )
+    .await;
+    assert_eq!(restore["error"]["code"], json!(-32001));
+
+    // Snapshot store starts empty; display list is live on Windows.
+    let snaps = request(
+        broker.clone(),
+        "ctrl",
+        "w-4",
+        "a2g.workspace.list_snapshots",
+        json!({}),
+        &mut ctrl_rx,
+    )
+    .await;
+    assert_eq!(snaps["result"]["snapshots"], json!([]));
+
+    let displays = request(
+        broker.clone(),
+        "ctrl",
+        "w-5",
+        "a2g.window.list_displays",
+        json!({}),
+        &mut ctrl_rx,
+    )
+    .await;
+    #[cfg(windows)]
+    assert!(!displays["result"]["displays"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    #[cfg(not(windows))]
+    assert_eq!(displays["error"]["code"], json!(-32008));
 
     // Unknown method still → -32601.
     let unk = request(

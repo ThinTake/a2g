@@ -22,6 +22,6 @@ pub use rpc::{RpcError, RpcId, RpcMessage, RpcNotification, RpcRequest, RpcRespo
 pub use state::Rfc6902PatchOperation;
 pub use uri::{A2gNamespace, A2gUri};
 pub use window::{
-    DisplayInfo, LogicalRect, SnapZone, WindowGeometryState, WindowLifecycleState,
+    DisplayInfo, LogicalRect, MinMaxSize, SnapZone, WindowGeometryState, WindowLifecycleState,
     WorkspaceLayoutPreset,
 };

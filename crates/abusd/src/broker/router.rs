@@ -371,16 +371,15 @@ async fn handle_request(broker: Arc<Broker>, conn_id: String, req: RpcRequest) {
                 }
             }
         }
+        "a2g.window.list_displays" => match crate::window::execute_list_displays() {
+            Ok(v) => reply(&broker, &conn_id, id, Ok(v)).await,
+            Err(e) => reply(&broker, &conn_id, id, Err(e)).await,
+        },
         "a2g.window.snap" => {
-            let out =
-                DeferredResult::phase5("window snapping lands in Phase 5; no window was moved");
-            reply(
-                &broker,
-                &conn_id,
-                id,
-                Ok(serde_json::to_value(out).unwrap()),
-            )
-            .await;
+            window_snap(&broker, &conn_id, id, params).await;
+        }
+        "a2g.window.configure" => {
+            window_configure(&broker, &conn_id, id, params).await;
         }
         "a2g.broker.emergency_stop" => {
             // Apps must not freeze each other — controllers only.
@@ -448,14 +447,19 @@ async fn handle_request(broker: Arc<Broker>, conn_id: String, req: RpcRequest) {
             )
             .await;
         }
-        "a2g.workspace.tile" | "a2g.workspace.restore" => {
-            let out =
-                DeferredResult::phase5("workspace tiling lands in Phase 5; no window was moved");
+        "a2g.workspace.tile" => {
+            workspace_tile(&broker, &conn_id, id, params).await;
+        }
+        "a2g.workspace.restore" => {
+            workspace_restore(&broker, &conn_id, id, params).await;
+        }
+        "a2g.workspace.list_snapshots" => {
+            let ids = broker.snapshots.list();
             reply(
                 &broker,
                 &conn_id,
                 id,
-                Ok(serde_json::to_value(out).unwrap()),
+                Ok(serde_json::json!({"snapshots": ids})),
             )
             .await;
         }
@@ -801,6 +805,350 @@ async fn request_snapshot(broker: &Broker, app_conn: &str, uri: String) {
     }
 }
 
+/// Phase 5 window handlers (§10). Order per arm: frozen (`-32007`) →
+/// app-conn guard (`-32006`) → params (`-32602`) → resolve → adapter
+/// (`-32008`) → audit. Apps may snap/configure only their OWN window;
+/// `workspace.*` is controller-only.
+fn frozen_window_reply(broker: &Broker, conn_id: &str, event: &str, target: &str) {
+    broker.audit_struct(crate::security::audit::AuditEvent {
+        timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        event_type: event.into(),
+        agent_id: "controller".into(),
+        trust_level: broker.trust_of(conn_id),
+        target_uri: target.into(),
+        action_id: None,
+        visual_mode: None,
+        status: Some("frozen".into()),
+        duration_ms: Some(0),
+        state_delta: None,
+        detail: Some("{\"code\":-32007}".into()),
+    });
+}
+
+/// `true` when `conn_id` belongs to an app (not a controller).
+fn is_app_conn(broker: &Broker, conn_id: &str) -> bool {
+    broker.conn_to_instance.contains_key(conn_id)
+}
+
+async fn window_snap(broker: &Arc<Broker>, conn_id: &str, id: RpcId, params: serde_json::Value) {
+    if broker.is_frozen() {
+        frozen_window_reply(broker, conn_id, "window.snap", "");
+        reply(broker, conn_id, id, Err(RpcError::emergency_stop())).await;
+        return;
+    }
+    let parsed: Result<WindowSnapParams, _> = serde_json::from_value(params);
+    let parsed = match parsed {
+        Ok(p) => p,
+        Err(e) => {
+            reply(
+                broker,
+                conn_id,
+                id,
+                Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+            )
+            .await;
+            return;
+        }
+    };
+    // App-conn guard: an app may only snap its own window.
+    if is_app_conn(broker, conn_id) {
+        let own = broker
+            .conn_to_instance
+            .get(conn_id)
+            .map(|v| v.clone())
+            .unwrap_or_default();
+        match crate::window::resolve_instance_uri(broker, &parsed.target_instance) {
+            Ok(canonical) if canonical == own => {}
+            _ => {
+                reply(
+                    broker,
+                    conn_id,
+                    id,
+                    Err(RpcError::permission_denied(
+                        "apps cannot move other instances",
+                    )),
+                )
+                .await;
+                return;
+            }
+        }
+    }
+    let target = parsed.target_instance.clone();
+    let zone = parsed.zone.clone();
+    match crate::window::execute_snap(broker, &parsed) {
+        Ok(v) => {
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "window.snap".into(),
+                agent_id: "controller".into(),
+                trust_level: broker.trust_of(conn_id),
+                target_uri: target,
+                action_id: None,
+                visual_mode: None,
+                status: Some("completed".into()),
+                duration_ms: None,
+                state_delta: None,
+                detail: Some(format!("{{\"zone\":\"{zone}\"}}")),
+            });
+            reply(broker, conn_id, id, Ok(v)).await;
+        }
+        Err(e) => {
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "window.snap".into(),
+                agent_id: "controller".into(),
+                trust_level: broker.trust_of(conn_id),
+                target_uri: target,
+                action_id: None,
+                visual_mode: None,
+                status: Some("error".into()),
+                duration_ms: None,
+                state_delta: None,
+                detail: Some(format!(
+                    "{{\"code\":{},\"message\":\"{}\"}}",
+                    e.code, e.message
+                )),
+            });
+            reply(broker, conn_id, id, Err(e)).await;
+        }
+    }
+}
+
+async fn window_configure(
+    broker: &Arc<Broker>,
+    conn_id: &str,
+    id: RpcId,
+    params: serde_json::Value,
+) {
+    if broker.is_frozen() {
+        frozen_window_reply(broker, conn_id, "window.configure", "");
+        reply(broker, conn_id, id, Err(RpcError::emergency_stop())).await;
+        return;
+    }
+    let parsed: Result<WindowConfigureParams, _> = serde_json::from_value(params);
+    let parsed = match parsed {
+        Ok(p) => p,
+        Err(e) => {
+            reply(
+                broker,
+                conn_id,
+                id,
+                Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+            )
+            .await;
+            return;
+        }
+    };
+    if is_app_conn(broker, conn_id) {
+        let own = broker
+            .conn_to_instance
+            .get(conn_id)
+            .map(|v| v.clone())
+            .unwrap_or_default();
+        match crate::window::resolve_instance_uri(broker, &parsed.target_instance) {
+            Ok(canonical) if canonical == own => {}
+            _ => {
+                reply(
+                    broker,
+                    conn_id,
+                    id,
+                    Err(RpcError::permission_denied(
+                        "apps cannot move other instances",
+                    )),
+                )
+                .await;
+                return;
+            }
+        }
+    }
+    let target = parsed.target_instance.clone();
+    match crate::window::execute_configure(broker, &parsed) {
+        Ok(v) => {
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "window.configure".into(),
+                agent_id: "controller".into(),
+                trust_level: broker.trust_of(conn_id),
+                target_uri: target,
+                action_id: None,
+                visual_mode: None,
+                status: Some("completed".into()),
+                duration_ms: None,
+                state_delta: None,
+                detail: None,
+            });
+            reply(broker, conn_id, id, Ok(v)).await;
+        }
+        Err(e) => {
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "window.configure".into(),
+                agent_id: "controller".into(),
+                trust_level: broker.trust_of(conn_id),
+                target_uri: target,
+                action_id: None,
+                visual_mode: None,
+                status: Some("error".into()),
+                duration_ms: None,
+                state_delta: None,
+                detail: Some(format!(
+                    "{{\"code\":{},\"message\":\"{}\"}}",
+                    e.code, e.message
+                )),
+            });
+            reply(broker, conn_id, id, Err(e)).await;
+        }
+    }
+}
+
+async fn workspace_tile(broker: &Arc<Broker>, conn_id: &str, id: RpcId, params: serde_json::Value) {
+    if broker.is_frozen() {
+        frozen_window_reply(broker, conn_id, "workspace.tile", "");
+        reply(broker, conn_id, id, Err(RpcError::emergency_stop())).await;
+        return;
+    }
+    // `workspace.*` is controller-only (spec §11: admin surface).
+    if is_app_conn(broker, conn_id) {
+        reply(
+            broker,
+            conn_id,
+            id,
+            Err(RpcError::permission_denied("apps cannot tile workspaces")),
+        )
+        .await;
+        return;
+    }
+    let parsed: Result<WorkspaceTileParams, _> = serde_json::from_value(params);
+    let parsed = match parsed {
+        Ok(p) => p,
+        Err(e) => {
+            reply(
+                broker,
+                conn_id,
+                id,
+                Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+            )
+            .await;
+            return;
+        }
+    };
+    let layout = parsed.effective_layout().to_string();
+    match crate::window::execute_tile(broker, &parsed) {
+        Ok(v) => {
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "workspace.tile".into(),
+                agent_id: "controller".into(),
+                trust_level: broker.trust_of(conn_id),
+                target_uri: layout.clone(),
+                action_id: None,
+                visual_mode: None,
+                status: Some("completed".into()),
+                duration_ms: None,
+                state_delta: None,
+                detail: Some(v.to_string()),
+            });
+            reply(broker, conn_id, id, Ok(v)).await;
+        }
+        Err(e) => {
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "workspace.tile".into(),
+                agent_id: "controller".into(),
+                trust_level: broker.trust_of(conn_id),
+                target_uri: layout,
+                action_id: None,
+                visual_mode: None,
+                status: Some("error".into()),
+                duration_ms: None,
+                state_delta: None,
+                detail: Some(format!(
+                    "{{\"code\":{},\"message\":\"{}\"}}",
+                    e.code, e.message
+                )),
+            });
+            reply(broker, conn_id, id, Err(e)).await;
+        }
+    }
+}
+
+async fn workspace_restore(
+    broker: &Arc<Broker>,
+    conn_id: &str,
+    id: RpcId,
+    params: serde_json::Value,
+) {
+    if broker.is_frozen() {
+        frozen_window_reply(broker, conn_id, "workspace.restore", "");
+        reply(broker, conn_id, id, Err(RpcError::emergency_stop())).await;
+        return;
+    }
+    if is_app_conn(broker, conn_id) {
+        reply(
+            broker,
+            conn_id,
+            id,
+            Err(RpcError::permission_denied(
+                "apps cannot restore workspaces",
+            )),
+        )
+        .await;
+        return;
+    }
+    let parsed: Result<WorkspaceRestoreParams, _> = serde_json::from_value(params);
+    let parsed = match parsed {
+        Ok(p) => p,
+        Err(e) => {
+            reply(
+                broker,
+                conn_id,
+                id,
+                Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+            )
+            .await;
+            return;
+        }
+    };
+    let snap = parsed.snapshot_id.clone();
+    match crate::window::execute_restore(broker, &parsed) {
+        Ok(v) => {
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "workspace.restore".into(),
+                agent_id: "controller".into(),
+                trust_level: broker.trust_of(conn_id),
+                target_uri: snap,
+                action_id: None,
+                visual_mode: None,
+                status: Some("completed".into()),
+                duration_ms: None,
+                state_delta: None,
+                detail: None,
+            });
+            reply(broker, conn_id, id, Ok(v)).await;
+        }
+        Err(e) => {
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "workspace.restore".into(),
+                agent_id: "controller".into(),
+                trust_level: broker.trust_of(conn_id),
+                target_uri: snap,
+                action_id: None,
+                visual_mode: None,
+                status: Some("error".into()),
+                duration_ms: None,
+                state_delta: None,
+                detail: Some(format!(
+                    "{{\"code\":{},\"message\":\"{}\"}}",
+                    e.code, e.message
+                )),
+            });
+            reply(broker, conn_id, id, Err(e)).await;
+        }
+    }
+}
+
 /// Route `a2g.tool.invoke` (§5.3 + §8.3 + §11.2).
 async fn invoke(
     broker: &Arc<Broker>,
@@ -924,6 +1272,11 @@ async fn invoke(
         escalated.visual_mode = Some(VisualMode::Confirm);
     }
     let is_mutating = tool.tier != CapabilityTier::Read;
+
+    // Surface policy (§10): raise the target window per the escalated policy
+    // before forwarding. Best-effort — a stuck window never fails the call
+    // (headless apps have no HWND and are silently skipped).
+    crate::window::apply_surface_policy(broker, &canonical, escalated.surface_policy);
 
     // Per-instance FIFO for mutate/destructive (§8.3). Reads run concurrently.
     let _guard = if is_mutating {

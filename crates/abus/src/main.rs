@@ -86,23 +86,80 @@ async fn run(cli: Cli, endpoint: &str, as_json: bool) -> i32 {
         }
         Commands::Resume => commands::emergency::resume(&mut client, as_json).await,
         Commands::Window { command } => match command {
-            WindowCommand::Snap { instance, zone } => {
-                commands::workspace::window_snap(&mut client, &instance, zone.as_str(), as_json)
-                    .await
+            WindowCommand::ListDisplays => {
+                commands::workspace::window_list_displays(&mut client, as_json).await
+            }
+            WindowCommand::Snap {
+                instance,
+                zone,
+                display,
+                gap_px,
+                focus,
+                animate,
+            } => {
+                commands::workspace::window_snap(
+                    &mut client,
+                    &instance,
+                    zone.as_str(),
+                    display,
+                    gap_px,
+                    focus,
+                    animate,
+                    as_json,
+                )
+                .await
+            }
+            WindowCommand::Configure {
+                instance,
+                bounds,
+                state,
+                focused,
+                always_on_top,
+                display,
+                animate,
+            } => {
+                commands::workspace::window_configure(
+                    &mut client,
+                    &instance,
+                    bounds,
+                    state.as_ref().map(|s| s.as_str()),
+                    focused,
+                    always_on_top,
+                    display,
+                    animate,
+                    as_json,
+                )
+                .await
             }
         },
         Commands::Workspace { command } => match command {
-            WorkspaceCommand::Tile { preset, instances } => {
+            WorkspaceCommand::Tile {
+                preset,
+                instances,
+                display,
+                ratios,
+                gap_px,
+                minimize_others,
+                save_snapshot_as,
+            } => {
                 commands::workspace::workspace_tile(
                     &mut client,
                     preset.as_str(),
                     instances,
+                    display,
+                    ratios,
+                    gap_px,
+                    minimize_others,
+                    save_snapshot_as,
                     as_json,
                 )
                 .await
             }
             WorkspaceCommand::Restore { snapshot } => {
                 commands::workspace::workspace_restore(&mut client, &snapshot, as_json).await
+            }
+            WorkspaceCommand::Snapshots => {
+                commands::workspace::workspace_snapshots(&mut client, as_json).await
             }
         },
     };

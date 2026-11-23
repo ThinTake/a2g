@@ -1,0 +1,84 @@
+{
+  "$defs": {
+    "TileSlot": {
+      "description": "One tiling slot (§10.4).",
+      "properties": {
+        "focus": {
+          "default": false,
+          "type": "boolean"
+        },
+        "role": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "targetInstance": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "targetInstance"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Tile request (§10.4). Accepts both `layout` (preferred) and legacy\n`preset`; legacy `{preset, instances[]}` maps each instance to a slot.",
+  "properties": {
+    "displayId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "gapPx": {
+      "default": 8.0,
+      "format": "double",
+      "type": "number"
+    },
+    "instances": {
+      "description": "Legacy shape: `{preset, instances[]}`. Kept for back-compat.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "layout": {
+      "default": "",
+      "type": "string"
+    },
+    "minimizeOthers": {
+      "default": false,
+      "type": "boolean"
+    },
+    "ratios": {
+      "items": {
+        "format": "double",
+        "type": "number"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "saveSnapshotAs": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "slots": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/TileSlot"
+      },
+      "type": "array"
+    }
+  },
+  "title": "WorkspaceTileParams",
+  "type": "object"
+}

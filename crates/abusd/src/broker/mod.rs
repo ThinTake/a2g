@@ -40,6 +40,8 @@ pub struct Broker {
     pub pending_snapshots: DashMap<String, PendingSnapshot>,
     /// canonical instance -> LIFO undo stack
     pub undo_stacks: DashMap<String, Vec<UndoEntry>>,
+    /// snapshot id -> pre-tile window geometries (Phase 5)
+    pub snapshots: crate::window::SnapshotStore,
     /// sub_id -> subscription
     pub subs: DashMap<String, Subscription>,
     /// sub_id -> buffered events (debounce window)
@@ -107,6 +109,7 @@ impl Broker {
             pending_invokes: DashMap::new(),
             pending_snapshots: DashMap::new(),
             undo_stacks: DashMap::new(),
+            snapshots: crate::window::SnapshotStore::new(),
             subs: DashMap::new(),
             sub_buffers: DashMap::new(),
             sub_timer_active: DashMap::new(),
@@ -281,6 +284,7 @@ impl Default for Broker {
             pending_invokes: DashMap::new(),
             pending_snapshots: DashMap::new(),
             undo_stacks: DashMap::new(),
+            snapshots: crate::window::SnapshotStore::new(),
             subs: DashMap::new(),
             sub_buffers: DashMap::new(),
             sub_timer_active: DashMap::new(),
