@@ -25,6 +25,7 @@ pub fn telemetry_main(s: &UiState, kit: &Kit) -> El {
             .key("event-bar")
             .gap(6.0)
             .center_y()
+            .flex_wrap()
             .child(
                 TextInput::new(&s.filter_edit)
                     .label("Topic glob filter (comma-separated)")
@@ -116,7 +117,7 @@ pub fn telemetry_main(s: &UiState, kit: &Kit) -> El {
                     .color(kit.c.text_accent),
             );
         }
-        block = block.child(
+        block = block.child(crate::shell::xscroll(
             text(truncate(
                 &serde_json::to_string_pretty(&entry.snapshot).unwrap_or_default(),
                 800,
@@ -124,11 +125,14 @@ pub fn telemetry_main(s: &UiState, kit: &Kit) -> El {
             .key(format!("snap-{uri}"))
             .font(kit.ty.small)
             .color(kit.c.text_muted),
-        );
+            &format!("snap-{uri}"),
+            kit,
+        ));
         block = block.child(
             row()
                 .key(format!("stateactions-{uri}"))
                 .gap(4.0)
+                .flex_wrap()
                 .child(
                     Button::new("Read")
                         .variant(ButtonVariant::Ghost)
@@ -170,6 +174,7 @@ pub fn audit_main(s: &UiState, kit: &Kit) -> El {
             .key("audit-bar")
             .gap(6.0)
             .center_y()
+            .flex_wrap()
             .child(
                 TextInput::new(&s.audit_edit)
                     .label("Agent filter")

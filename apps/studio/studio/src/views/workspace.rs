@@ -74,11 +74,11 @@ pub fn workspace_main(s: &UiState, kit: &Kit) -> El {
 
     root = root.child(section_title(kit, "Snap focused app"));
     {
-        let mut grid = row().key("snap-grid").gap(4.0);
+        let mut grid = row().key("snap-grid").gap(4.0).flex_wrap();
         for zone in ZONES {
             let z = zone.to_string();
             grid = grid.child(
-                Button::new(z.clone())
+                Button::new(crate::shell::pretty_label(&z))
                     .variant(ButtonVariant::Ghost)
                     .disabled(s.core.frozen)
                     .on_press(move |s: &mut UiState| {
@@ -102,12 +102,12 @@ pub fn workspace_main(s: &UiState, kit: &Kit) -> El {
 
     root = root.child(section_title(kit, "Tile workspace"));
     {
-        let mut presets = row().key("tile-presets").gap(4.0);
+        let mut presets = row().key("tile-presets").gap(4.0).flex_wrap();
         for (preset, want) in PRESETS {
             let p = preset.to_string();
             let n = *want;
             presets = presets.child(
-                Button::new(format!("{p} ×{n}"))
+                Button::new(format!("{} ×{n}", crate::shell::pretty_label(&p)))
                     .variant(ButtonVariant::Ghost)
                     .disabled(s.core.frozen)
                     .on_press(move |s: &mut UiState| {
@@ -123,6 +123,7 @@ pub fn workspace_main(s: &UiState, kit: &Kit) -> El {
             .key("tile-opts")
             .gap(6.0)
             .center_y()
+            .flex_wrap()
             .child(
                 TextInput::new(&s.snap_edit)
                     .label("Snapshot name")
@@ -170,6 +171,7 @@ pub fn workspace_main(s: &UiState, kit: &Kit) -> El {
                 .key(format!("snaprow-{snap}"))
                 .gap(6.0)
                 .center_y()
+                .flex_wrap()
                 .child(
                     text(snap.clone())
                         .key(format!("snapshot-{snap}"))

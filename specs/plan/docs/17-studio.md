@@ -119,15 +119,19 @@ fragments without the svg root's inherited attributes).
 All CLI flags (`--once`, `--tree`, `--list-scenes`, `--snap`) still print
 when launched from a terminal (inherited console).
 
-## Scrolling
+## Scrolling & wrapping
 
-Main content and inspector are nested viewports: an outer vertical viewport
-with a bar plus an inner horizontal viewport (`scroll_x`) with its own bar,
-so wide button rows and long JSON lines pan both ways instead of clipping.
-Both bars are overlay style (`ScrollBarStyle::scroll_view`): hidden at rest,
-shown while the pointer is over the pane or it scrolls, following the system
-"Show scroll bars" preference. On Windows, Shift + mouse wheel pans
-horizontally (macOS trackpads do it natively).
+Yes — Rune is Taffy flexbox, including `flex_wrap`. Panes use wrap-first
+layout: the outer pane is a vertical viewport (bounded height, vertical
+overlay bar) whose content lays out at the viewport width, so control rows
+(snap grid, tile presets, visual/surface pickers, enum options, action bars)
+wrap onto the next line with `.flex_wrap()` instead of clipping off-screen.
+Long button labels are humanized (`left-half` → **Left Half**,
+`center-80` → **Center 80%**, `split-horizontal` → **Split Horizontal**).
+Wide preformatted blocks (tool payloads, state snapshots) opt into their
+own horizontal viewport + overlay bar via `shell::xscroll`, shown only while
+the pointer is over the block or it scrolls. On Windows, Shift + mouse wheel
+pans horizontally.
 
 ## Known v0.1 limits (follow-ups, not bugs)
 

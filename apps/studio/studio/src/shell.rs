@@ -389,19 +389,12 @@ fn inspector_pane(s: &UiState, kit: &Kit) -> El {
     padded_scroll(explorer::inspector_pane(s, kit), "insppad", kit)
 }
 
-/// Padded, two-axis scroll pane (mirrors `Sidebar`'s own scroll nesting):
-/// an outer vertical viewport with a bar plus an inner horizontal viewport
-/// with its own bar, so wide rows and long JSON lines pan both ways instead
-/// of clipping. Bars are overlay style: hidden at rest, shown while the
-/// pointer is over the pane or it scrolls.
+/// Padded, wrapping pane: an outer vertical viewport with a bar whose
+/// content lays out at the viewport width and wraps (button rows use
+/// `flex_wrap`, text wraps as usual). Wide preformatted blocks opt into
+/// their own horizontal viewport via [`xscroll`] instead of forcing the
+/// whole pane into an unwrapped strip.
 fn padded_scroll(inner: El, key: &str, kit: &Kit) -> El {
-    let x = col()
-        .key(format!("{key}-x"))
-        .w_full()
-        .scroll_x()
-        .scroll_edge_fade(16.0)
-        .child(inner);
-    let x = x.scroll_bar_styled(ScrollBarStyle::scroll_view(kit).horizontal());
     col()
         .key(key.to_string())
         .w_full()
@@ -413,8 +406,45 @@ fn padded_scroll(inner: El, key: &str, kit: &Kit) -> El {
             stick_bottom: false,
         })
         .scroll_edge_fade(16.0)
-        .child(x)
+        .child(inner)
         .scroll_bar(kit)
+}
+
+/// Horizontal viewport for one wide block (JSON dumps, long payloads):
+/// unwrapped natural width with its own overlay bar, shown only while the
+/// pointer is over it or it scrolls. Use sparingly — control rows should
+/// `flex_wrap` instead.
+pub fn xscroll(block: El, key: &str, kit: &Kit) -> El {
+    let v = col()
+        .key(format!("{key}-x"))
+        .w_full()
+        .scroll_x()
+        .scroll_edge_fade(16.0)
+        .child(block);
+    ScrollBar::scroll_bar_styled(v, ScrollBarStyle::scroll_view(kit).horizontal())
+}
+
+/// Humanize a kebab/snake identifier for display: `left-half` → `Left Half`,
+/// `center-80` → `Center 80%`. RPC payloads keep the raw form.
+pub fn pretty_label(raw: &str) -> String {
+    let mut words: Vec<String> = raw
+        .split(['-', '_'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect();
+    if let Some(last) = words.last() {
+        if last.chars().all(|c| c.is_ascii_digit()) {
+            let n = words.len() - 1;
+            words[n] = format!("{last}%");
+        }
+    }
+    words.join(" ")
 }
 
 fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
@@ -547,14 +577,22 @@ mod tests {
     }
 
     #[test]
+    fn pretty_label_humanizes_identifiers() {
+        assert_eq!(super::pretty_label("left-half"), "Left Half");
+        assert_eq!(super::pretty_label("top-left"), "Top Left");
+        assert_eq!(super::pretty_label("center-80"), "Center 80%");
+        assert_eq!(super::pretty_label("split-horizontal"), "Split Horizontal");
+        assert_eq!(super::pretty_label("ensure_visible"), "Ensure Visible");
+        assert_eq!(super::pretty_label("step_by_step"), "Step By Step");
+    }
+
+    #[test]
     fn every_scene_frames_and_keeps_its_root() {
         for (name, _) in SCENES {
             let rt = harness(name);
             assert!(rt.find("studio").is_some(), "{name}: root missing");
             assert!(rt.find("status").is_some(), "{name}: status bar missing");
-            // Both scroll axes mounted: vertical viewport + horizontal strip.
             assert!(rt.find("mainpad").is_some(), "{name}: main pad missing");
-            assert!(rt.find("mainpad-x").is_some(), "{name}: h-scroll missing");
         }
     }
 
@@ -591,6 +629,8 @@ mod tests {
     fn runner_result_mounts_undo() {
         let rt = harness("runner-result");
         assert!(rt.find("action-undo").is_some());
+        // Wide payload renders in its own horizontal viewport.
+        assert!(rt.find("run-data-x").is_some());
     }
 
     #[test]

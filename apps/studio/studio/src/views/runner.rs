@@ -53,8 +53,10 @@ pub fn runner_main(s: &UiState, kit: &Kit) -> El {
     );
     root = root.child(
         text(format!(
-            "tier {:?} · visual {vm} · surface {sp}{}{}",
-            tool.tier,
+            "tier {} · visual {} · surface {}{}{}",
+            crate::shell::pretty_label(&format!("{:?}", tool.tier)),
+            crate::shell::pretty_label(&vm),
+            crate::shell::pretty_label(&sp),
             if forced {
                 " (escalated: destructive ⇒ confirm + focus_and_raise)"
             } else {
@@ -161,6 +163,7 @@ fn cycle_row(
         .key(format!("cycle-{label}"))
         .gap(4.0)
         .center_y()
+        .flex_wrap()
         .child(
             text(format!("{label}:"))
                 .key(format!("cycle-label-{label}"))
@@ -171,7 +174,7 @@ fn cycle_row(
         let o = opt.to_string();
         let selected = current == *opt;
         r = r.child(
-            Button::new(o.clone())
+            Button::new(crate::shell::pretty_label(&o))
                 .variant(if selected {
                     ButtonVariant::Contrast
                 } else {
@@ -259,7 +262,7 @@ fn result_drawer(s: &UiState, kit: &Kit, app: &str) -> El {
                 .color(kit.c.text_base),
             );
             if let Some(data) = &r.data {
-                root = root.child(
+                root = root.child(crate::shell::xscroll(
                     text(truncate(
                         &serde_json::to_string_pretty(data).unwrap_or_default(),
                         2000,
@@ -267,7 +270,9 @@ fn result_drawer(s: &UiState, kit: &Kit, app: &str) -> El {
                     .key("run-data")
                     .font(kit.ty.small)
                     .color(kit.c.text_base),
-                );
+                    "run-data",
+                    kit,
+                ));
             }
             if let Some(delta) = &r.state_delta {
                 for op in delta {
@@ -451,6 +456,7 @@ fn field_el(s: &UiState, kit: &Kit, f: &FormField) -> El {
                 .key(format!("enum-{}", f.path))
                 .gap(4.0)
                 .center_y()
+                .flex_wrap()
                 .child(
                     text(f.title.clone())
                         .key(format!("enumtitle-{}", f.path))
@@ -467,7 +473,7 @@ fn field_el(s: &UiState, kit: &Kit, f: &FormField) -> El {
                     .and_then(|v| v.as_str())
                     .is_some_and(|v| v == o);
                 r = r.child(
-                    Button::new(o.clone())
+                    Button::new(crate::shell::pretty_label(&o))
                         .variant(if selected {
                             ButtonVariant::Contrast
                         } else {

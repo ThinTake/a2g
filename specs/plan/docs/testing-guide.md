@@ -189,8 +189,10 @@ cargo test
 #    incl. deltas/flash/ring-drops, pending cleared on every success arm +
 #    offline drop, disconnect/focus lifecycle events, audit tail + rotation,
 #    headless tree, scene registry sanity)
-#  studio shell: 8 headless Rune Runtime (every scene frames; offline/populated/
-#    frozen/runner/telemetry/workspace keys present; shell scenes == core registry)
+#  studio shell: 10 headless Rune Runtime (every scene mounts mainpad +
+#    status; snap grid wraps with humanized labels; payload/snapshot blocks
+#    mount their own horizontal viewports; frozen/undo/pause/refresh keys;
+#    shell scenes == core registry) + 1 label unit test
 #  form_matrix: 4 (schema class → control kind contract)
 
 cargo fmt --check --all

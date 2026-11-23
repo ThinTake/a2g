@@ -208,6 +208,7 @@ pub fn inspector_main(s: &UiState, kit: &Kit) -> El {
                 .key(format!("tool-{name}"))
                 .gap(6.0)
                 .center_y()
+                .flex_wrap()
                 .child(
                     Button::new(label)
                         .icon(&icons::WRENCH)
@@ -234,6 +235,7 @@ pub fn inspector_main(s: &UiState, kit: &Kit) -> El {
                 .key(format!("state-{uri_c}"))
                 .gap(6.0)
                 .center_y()
+                .flex_wrap()
                 .child(
                     text(format!("{} · rev {}", st.name, st.revision))
                         .key(format!("statemeta-{uri_c}"))
