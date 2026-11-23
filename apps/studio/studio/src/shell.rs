@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use rune::{col, icon, row, text, AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, Waker};
-use rune_kit::{Button, ButtonVariant, Kit, PaneState, SplitView, Toolbar};
+use rune_kit::{
+    Button, ButtonVariant, Kit, PaneState, ScrollBar, ScrollBarStyle, SplitView, Toolbar,
+};
 use tokio::sync::mpsc;
 
 use studio_core::framing::default_ipc_endpoint;
@@ -387,9 +389,19 @@ fn inspector_pane(s: &UiState, kit: &Kit) -> El {
     padded_scroll(explorer::inspector_pane(s, kit), "insppad", kit)
 }
 
-/// Padded, scrollable pane body (mirrors `Sidebar`'s own scroll nesting:
-/// bounded ancestor → `min_h(0)` viewport → content).
-fn padded_scroll(inner: El, key: &str, _kit: &Kit) -> El {
+/// Padded, two-axis scroll pane (mirrors `Sidebar`'s own scroll nesting):
+/// an outer vertical viewport with a bar plus an inner horizontal viewport
+/// with its own bar, so wide rows and long JSON lines pan both ways instead
+/// of clipping. Bars are overlay style: hidden at rest, shown while the
+/// pointer is over the pane or it scrolls.
+fn padded_scroll(inner: El, key: &str, kit: &Kit) -> El {
+    let x = col()
+        .key(format!("{key}-x"))
+        .w_full()
+        .scroll_x()
+        .scroll_edge_fade(16.0)
+        .child(inner);
+    let x = x.scroll_bar_styled(ScrollBarStyle::scroll_view(kit).horizontal());
     col()
         .key(key.to_string())
         .w_full()
@@ -401,7 +413,8 @@ fn padded_scroll(inner: El, key: &str, _kit: &Kit) -> El {
             stick_bottom: false,
         })
         .scroll_edge_fade(16.0)
-        .child(inner)
+        .child(x)
+        .scroll_bar(kit)
 }
 
 fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
@@ -539,6 +552,9 @@ mod tests {
             let rt = harness(name);
             assert!(rt.find("studio").is_some(), "{name}: root missing");
             assert!(rt.find("status").is_some(), "{name}: status bar missing");
+            // Both scroll axes mounted: vertical viewport + horizontal strip.
+            assert!(rt.find("mainpad").is_some(), "{name}: main pad missing");
+            assert!(rt.find("mainpad-x").is_some(), "{name}: h-scroll missing");
         }
     }
 
