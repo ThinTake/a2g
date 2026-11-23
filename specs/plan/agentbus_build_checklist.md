@@ -90,3 +90,14 @@ A high-level build order to track implementation progress from MVP to full v0.2.
 - [ ] Minimal Tauri reference app demonstrating mixed Rust backend commands and web frontend visual highlights
 - [ ] Minimal Flutter Desktop reference app demonstrating `GlobalKey` target resolution, smooth scrolling, and reactive state diffing
 - [ ] End-to-end integration tests driving both apps via `abus call` and MCP
+
+## Phase 8: Desktop Packaging & Ambient System Tray (`apps/tray`)
+
+- [ ] Lightweight native tray supervisor binary using `tray-icon` and `muda`
+- [ ] Single-instance mutex enforcement preventing duplicate daemon processes
+- [ ] Dynamic tray menu (real-time connected app count, Emergency Stop / Resume triggers)
+- [ ] 1-click "Copy MCP Config" clipboard generator (Claude Desktop / Cursor format)
+- [ ] OS autostart manager using `auto-launch` with settings toggle in `desktop.json`
+- [ ] Studio lifecycle orchestrator (launch on click, single-window focus raising, auto-open preference)
+- [ ] Windows installer pipeline (Inno Setup / NSIS script adding `abus` to User PATH)
+- [ ] CI workflow building signed, release-ready Windows installer artifacts
