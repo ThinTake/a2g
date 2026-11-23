@@ -56,7 +56,10 @@ export class A2GClient {
 
   constructor(opts: A2GClientOpts) {
     const url = opts.url ?? "ws://127.0.0.1:4120/v1/a2g";
-    this.opts = { ...opts, url };
+    // Tokens are pasted from the session.token file (trailing newline) or
+    // env vars — always trim; an all-whitespace token fails fast at dial.
+    const token = opts.token.trim();
+    this.opts = { ...opts, url, token };
     this.url = url;
     this.capabilities = new CapabilityBatcher(
       `a2g://${this.opts.appId}/${this.opts.instanceId}`,

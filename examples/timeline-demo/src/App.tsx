@@ -14,9 +14,9 @@ interface TimelineState {
 
 function resolveToken(): string {
   const env = (import.meta as unknown as { env: Record<string, string | undefined> }).env;
-  if (env["VITE_A2G_TOKEN"]) return env["VITE_A2G_TOKEN"] as string;
+  if (env["VITE_A2G_TOKEN"]) return (env["VITE_A2G_TOKEN"] as string).trim();
   try {
-    return localStorage.getItem("a2g.token") ?? "";
+    return (localStorage.getItem("a2g.token") ?? "").trim();
   } catch {
     return "";
   }
@@ -46,12 +46,14 @@ export function App(): React.JSX.Element {
         />
         <button
           onClick={() => {
+            const clean = token.trim();
             try {
-              localStorage.setItem("a2g.token", token);
+              localStorage.setItem("a2g.token", clean);
             } catch {
               /* ignore */
             }
-            setReady(token.length > 0);
+            setToken(clean);
+            setReady(clean.length > 0);
           }}
           style={{ marginTop: 12, padding: "8px 16px" }}
         >

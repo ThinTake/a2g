@@ -1,4 +1,4 @@
-import { createContext, createElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, createElement, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { A2GClient } from "@agentbus/core";
 
 export interface ProviderProps {
@@ -42,29 +42,27 @@ export function AgentBusProvider(props: ProviderProps): JSX.Element {
     [props.url, props.token, props.appId, props.instanceId],
   );
   const [status, setStatus] = useState<Status>("connecting");
-  const mounted = useRef(false);
 
   useEffect(() => {
-    if (mounted.current) return;
-    mounted.current = true;
     let cancelled = false;
     const off = client.onStatus((s) => {
       if (!cancelled) setStatus(s);
     });
+    // Single effect (no mounted guard): StrictMode dev mounts, simulates
+    // unmount (cleanup closes), then remounts and connects again. `connect()`
+    // resets the client's closed flag so re-dial works.
     void client
       .connect()
-      .then(() => client.register())
-      .catch(() => undefined);
+      .then(() => {
+        if (cancelled) return client.register().catch(() => undefined);
+        return client.register().catch(() => setStatus("error"));
+      })
+      .catch(() => {
+        if (!cancelled) setStatus("error");
+      });
     return () => {
-      cancelled = false;
-      // StrictMode double-mount: second effect reuses the same client; only
-      // close on real unmount (tracked via outer ref in tests with single mount).
+      cancelled = true;
       off();
-    };
-  }, [client]);
-
-  useEffect(() => {
-    return () => {
       void client.close();
     };
   }, [client]);

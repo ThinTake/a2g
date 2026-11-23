@@ -37,6 +37,27 @@ describe("provider lifecycle", () => {
     });
     expect(close).toHaveBeenCalled();
   });
+
+  it("StrictMode dev remount reconnects (regression: empty apps ls)", async () => {
+    const connect = vi.spyOn(A2GClient.prototype, "connect").mockResolvedValue(undefined);
+    vi.spyOn(A2GClient.prototype, "register").mockResolvedValue({ registered: true } as never);
+    vi.spyOn(A2GClient.prototype, "close").mockResolvedValue(undefined);
+    const Probe = (): React.JSX.Element => {
+      const c = useAgentBus();
+      return el("div", { "data-testid": "uri2" }, c.canonicalInstanceUri());
+    };
+    render(
+      el(React.StrictMode, null, el(AgentBusProvider, { token: "t", appId: "studio.j2v.editor", instanceId: "win-1" }, el(Probe, null))),
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    // StrictMode mounts, simulates unmount, remounts: provider must dial again
+    // after the simulated unmount instead of staying closed (old mounted-guard
+    // bug connected once then closed forever -> broker showed no apps).
+    expect(connect.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(await screen.findByTestId("uri2")).toBeTruthy();
+  });
 });
 
 describe("useA2GTool", () => {

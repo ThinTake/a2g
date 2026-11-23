@@ -70,3 +70,13 @@ MCP spot-check: `abusd --mcp-stdio` → `tools/list` shows the 6 meta-tools; `ag
 - Token in `localStorage`/env is dev-only and visible in DevTools — acceptable loopback-only; big warning banner in the gate screen.
 - Destructive `delete_clip` has no local undo (handler returns data only); broker LIFO still records it as superseding.
 - Headless CI does not run the visual smoke (scroll/ring need a real browser); CI covers `typecheck/build/test` and the Rust WS matrix. Visual assertions are manual with screenshots.
+
+## Troubleshooting: `apps ls` shows no apps
+
+This almost always means the demo tab never finished `register` (the table only lists *registered* instances). Check in order:
+
+1. **Demo badge**: the page header shows `status: …`. You need `ready`. `connecting`/`reconnecting` = WS dial failing (wrong URL/token); `error` = register rejected. Open DevTools → Console for the WS close/error line.
+2. **Token path**: `abusd` stderr prints the exact file it generated, e.g. `agentbus session token: C:\Users\…\.config\agentbus\session.token`. Paste from *that* file (trim whitespace — the app trims automatically since Phase 3 fix). A token from a different `AGENTBUS_STATE_DIR` run will 401.
+3. **URL/port**: `VITE_A2G_URL` (or default `ws://127.0.0.1:4120/v1/a2g`) must match the `--ws-port` the daemon printed (`agentbus WS: ws://127.0.0.1:<port>/v1/a2g`).
+4. **IPC vs WS**: `abus apps ls` queries over IPC (Named Pipe `\\.\pipe\agentbus-<USERNAME>-v1`), while the demo connects over WS — same daemon serves both, so first confirm the daemon is the same one: `abus daemon status --json` should show the socket path, and the demo tab must still be open (closing the tab unregisters instantly).
+5. **Restart dev after updating**: the demo runs under `StrictMode` in dev; if you updated `@agentbus/react`, stop `vite dev` and start it again, then re-paste the token and check the badge flips to `ready` before running `apps ls`.
