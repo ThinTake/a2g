@@ -1,11 +1,12 @@
 //! Apps explorer sidebar + capability inspector (M6.3).
 
-use rune::{col, row, text, El};
+use rune::{col, icon, row, text, El};
 use rune_kit::{Button, ButtonVariant, Kit, Sidebar, SidebarRow, SidebarSection};
 
 use studio_core::messages::StudioCmd;
 use studio_core::state::MainView;
 
+use crate::icons;
 use crate::shell::{issue_id, UiState};
 
 /// Sidebar: connection header, view switcher, app list, footer actions.
@@ -43,6 +44,7 @@ pub fn app_sidebar(s: &UiState, kit: &Kit) -> El {
         let uri_c = uri.clone();
         apps_section = apps_section.row(
             SidebarRow::new(format!("{} — {}", app.app_id, app.window_title))
+                .icon(&icons::APP_WINDOW)
                 .subtitle(counts)
                 .height(45.0)
                 .selected(selected)
@@ -61,11 +63,35 @@ pub fn app_sidebar(s: &UiState, kit: &Kit) -> El {
     }
 
     let views = SidebarSection::new("Views")
-        .row(view_row(s, kit, "Explorer", MainView::Explorer))
-        .row(view_row(s, kit, "Runner", MainView::Runner))
-        .row(view_row(s, kit, "Telemetry", MainView::Telemetry))
-        .row(view_row(s, kit, "Audit", MainView::Audit))
-        .row(view_row(s, kit, "Workspace", MainView::Workspace));
+        .row(view_row(
+            s,
+            kit,
+            "Explorer",
+            &icons::APP_WINDOW,
+            MainView::Explorer,
+        ))
+        .row(view_row(s, kit, "Runner", &icons::WRENCH, MainView::Runner))
+        .row(view_row(
+            s,
+            kit,
+            "Telemetry",
+            &icons::ACTIVITY,
+            MainView::Telemetry,
+        ))
+        .row(view_row(
+            s,
+            kit,
+            "Audit",
+            &icons::FILE_TEXT,
+            MainView::Audit,
+        ))
+        .row(view_row(
+            s,
+            kit,
+            "Workspace",
+            &icons::LAYOUT_GRID,
+            MainView::Workspace,
+        ));
 
     Sidebar::new()
         .label("Studio sidebar")
@@ -90,6 +116,7 @@ pub fn app_sidebar(s: &UiState, kit: &Kit) -> El {
         .section(apps_section)
         .footer(
             Button::new("Refresh apps")
+                .icon(&icons::REFRESH)
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut UiState| {
                     let id = issue_id();
@@ -101,11 +128,12 @@ pub fn app_sidebar(s: &UiState, kit: &Kit) -> El {
         .build(kit)
 }
 
-fn view_row(s: &UiState, kit: &Kit, label: &str, view: MainView) -> El {
+fn view_row(s: &UiState, kit: &Kit, label: &str, ic: &'static rune::Icon, view: MainView) -> El {
     let label = label.to_string();
     let selected = s.core.main_view == view;
     let l2 = label.clone();
     SidebarRow::new(label)
+        .icon(ic)
         .selected(selected)
         .on_select(move |s: &mut UiState, _| {
             s.core.main_view = view;
@@ -138,11 +166,22 @@ pub fn inspector_main(s: &UiState, kit: &Kit) -> El {
                 .color(kit.c.text_muted),
         );
     };
-    let mut root = col().key("inspector").gap(8.0).child(
-        text(format!("{} — {}", app.app_id, app.window_title))
-            .key("app-title")
-            .font(kit.ty.ui_medium)
-            .color(kit.c.text_base),
+    let mut root = col().key("inspector").gap(10.0).child(
+        row()
+            .key("app-head")
+            .gap(8.0)
+            .center_y()
+            .child(
+                icon(&icons::APP_WINDOW, 20.0)
+                    .key("app-icon")
+                    .color(kit.c.icon_base),
+            )
+            .child(
+                text(format!("{} — {}", app.app_id, app.window_title))
+                    .key("app-title")
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.text_base),
+            ),
     );
     root = root.child(
         text(format!(
@@ -171,6 +210,7 @@ pub fn inspector_main(s: &UiState, kit: &Kit) -> El {
                 .center_y()
                 .child(
                     Button::new(label)
+                        .icon(&icons::WRENCH)
                         .variant(ButtonVariant::Ghost)
                         .on_press(move |s: &mut UiState| s.select_tool(n2.clone()))
                         .build(kit),
@@ -201,6 +241,11 @@ pub fn inspector_main(s: &UiState, kit: &Kit) -> El {
                         .color(kit.c.text_base),
                 )
                 .child(
+                    icon(&icons::DATABASE, 14.0)
+                        .key(format!("stateicon-{uri_c}"))
+                        .color(kit.c.icon_muted),
+                )
+                .child(
                     Button::new("Read")
                         .variant(ButtonVariant::Ghost)
                         .on_press(move |s: &mut UiState| {
@@ -221,22 +266,46 @@ pub fn inspector_main(s: &UiState, kit: &Kit) -> El {
     ));
     for e in &app.events {
         root = root.child(
-            text(format!(
-                "{} · debounce {}ms",
-                e.topic,
-                e.default_debounce_ms.unwrap_or(0)
-            ))
-            .key(format!("event-{}", e.topic))
-            .font(kit.ty.ui)
-            .color(kit.c.text_base),
+            row()
+                .key(format!("eventrow-{}", e.topic))
+                .gap(6.0)
+                .center_y()
+                .child(
+                    icon(&icons::ACTIVITY, 14.0)
+                        .key(format!("eventicon-{}", e.topic))
+                        .color(kit.c.icon_muted),
+                )
+                .child(
+                    text(format!(
+                        "{} · debounce {}ms",
+                        e.topic,
+                        e.default_debounce_ms.unwrap_or(0)
+                    ))
+                    .key(format!("event-{}", e.topic))
+                    .font(kit.ty.ui)
+                    .color(kit.c.text_base),
+                ),
         );
     }
     root
 }
 
 pub fn section_title(kit: &Kit, title: &str) -> El {
-    text(title.to_string())
+    col()
         .key(format!("section-{title}"))
-        .font(kit.ty.ui_medium)
-        .color(kit.c.text_base)
+        .w_full()
+        .gap(4.0)
+        .child(
+            text(title.to_string())
+                .key(format!("section-text-{title}"))
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        )
+        .child(
+            row()
+                .key(format!("section-div-{title}"))
+                .h(1.0)
+                .w_full()
+                .fill(kit.c.border_muted),
+        )
 }

@@ -84,6 +84,37 @@ tool/state/event counts); offline broker yields the offline card, never a
 hang. E-stop: press the banner button (or `abus stop`), banner latches,
 controls disable; Resume restores.
 
+## Freshness model (no manual refresh needed)
+
+- **Event-driven**: the worker subscribes `a2g://*/*/*/*` on connect (note:
+  bare `"*"` never parses as an `A2gPattern` and would match nothing).
+  `session.disconnected` removes the app instantly; `window.focus_changed`
+  moves `@focused`; deltas/state notifications stream in.
+- **Polling**: every 5 s the worker silently re-runs `apps.list` (idempotent
+  read). This picks up new registrations — the broker emits no register
+  event — and heals rows missed by a dropped broadcast.
+- **Auto re-inspect**: when the selected app's counts change (or it was never
+  inspected), the shell re-issues `apps.inspect`, throttled to 10 s per
+  instance. Manual **Refresh apps** forces an immediate list.
+- **Pending hygiene**: every success reply clears its request id, so the
+  status-bar `pending` count always returns to zero. A `pending` that never
+  clears plus `E-32000 Request timed out` means the broker never answered —
+  check the daemon is alive (offline banner shows the socket + Retry).
+
+## Icons
+
+Lucide glyphs ([lucide-static](https://github.com/lucide-icons/lucide), ISC,
+© Lucide contributors), vendored as Rune `Icon` statics in
+`studio/src/icons.rs` with per-element stroke attributes (Rune renders `body`
+fragments without the svg root's inherited attributes).
+
+## Windows console
+
+`studio.exe` is a GUI-subsystem binary
+(`#![windows_subsystem = "windows")]`): double-clicking opens no terminal.
+All CLI flags (`--once`, `--tree`, `--list-scenes`, `--snap`) still print
+when launched from a terminal (inherited console).
+
 ## Known v0.1 limits (follow-ups, not bugs)
 
 - Vendor patches: `vendor-rune/` carries Rune's `vendor/*` verbatim

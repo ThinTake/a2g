@@ -158,8 +158,12 @@ impl StudioCmd {
 #[derive(Debug, Clone)]
 pub enum StudioMsg {
     ConnectionChanged(ConnectionState),
-    AppsListed(Vec<AppSummary>),
+    AppsListed {
+        req_id: String,
+        apps: Vec<AppSummary>,
+    },
     AppInspected {
+        req_id: String,
         instance_uri: String,
         tools: Vec<GuiToolSchema>,
         states: Vec<StateMountSchema>,
@@ -194,8 +198,14 @@ pub enum StudioMsg {
         req_id: String,
         failure: RpcFailure,
     },
-    DisplaysListed(Vec<DisplayInfo>),
-    SnapshotsListed(Vec<String>),
+    DisplaysListed {
+        req_id: String,
+        displays: Vec<DisplayInfo>,
+    },
+    SnapshotsListed {
+        req_id: String,
+        snapshots: Vec<String>,
+    },
     TileResult {
         req_id: String,
         result: Result<serde_json::Value, RpcFailure>,
@@ -204,7 +214,10 @@ pub enum StudioMsg {
         req_id: String,
         result: Result<serde_json::Value, RpcFailure>,
     },
-    Frozen(bool),
+    Frozen {
+        req_id: String,
+        frozen: bool,
+    },
     RequestFailed {
         req_id: String,
         failure: RpcFailure,

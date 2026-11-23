@@ -6,6 +6,7 @@ use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 use studio_core::messages::StudioCmd;
 
 use super::explorer::section_title;
+use crate::icons;
 use crate::shell::{issue_id, UiState};
 
 pub fn telemetry_main(s: &UiState, kit: &Kit) -> El {
@@ -28,6 +29,7 @@ pub fn telemetry_main(s: &UiState, kit: &Kit) -> El {
                 TextInput::new(&s.filter_edit)
                     .label("Topic glob filter (comma-separated)")
                     .placeholder("a2g://*/*/state/*")
+                    .leading_icon(&icons::SEARCH)
                     .on_edit(|s: &mut UiState| &mut s.filter_edit)
                     .on_change(|s: &mut UiState, _| {
                         s.core.event_filter = s.filter_edit.text.clone();
@@ -39,6 +41,11 @@ pub fn telemetry_main(s: &UiState, kit: &Kit) -> El {
                     "Resume"
                 } else {
                     "Pause"
+                })
+                .icon(if s.core.events_paused {
+                    &icons::PLAY
+                } else {
+                    &icons::PAUSE
                 })
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut UiState| {
@@ -167,6 +174,7 @@ pub fn audit_main(s: &UiState, kit: &Kit) -> El {
                 TextInput::new(&s.audit_edit)
                     .label("Agent filter")
                     .placeholder("alice")
+                    .leading_icon(&icons::SEARCH)
                     .on_edit(|s: &mut UiState| &mut s.audit_edit)
                     .on_change(|s: &mut UiState, _| {
                         s.core.audit_agent_filter = s.audit_edit.text.clone();
@@ -175,6 +183,7 @@ pub fn audit_main(s: &UiState, kit: &Kit) -> El {
             )
             .child(
                 Button::new("Refresh")
+                    .icon(&icons::REFRESH)
                     .variant(ButtonVariant::Ghost)
                     .on_press(|s: &mut UiState| {
                         let id = issue_id();

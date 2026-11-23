@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use rune::{col, row, text, AppSpec, Cx, El, TextEdit, Tx, Waker};
+use rune::{col, icon, row, text, AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, Waker};
 use rune_kit::{Button, ButtonVariant, Kit, PaneState, SplitView, Toolbar};
 use tokio::sync::mpsc;
 
@@ -15,6 +15,7 @@ use studio_core::ipc::{next_req_id, spawn_worker};
 use studio_core::messages::{ConnectionState, StudioCmd, StudioMsg};
 use studio_core::state::{MainView, PendingKind, StudioState};
 
+use crate::icons;
 use crate::views::{explorer, runner, telemetry, workspace};
 
 static SOCKET_OVERRIDE: OnceLock<String> = OnceLock::new();
@@ -33,6 +34,7 @@ pub struct UiState {
     pub endpoint: String,
     pub msg_rx: Option<mpsc::Receiver<StudioMsg>>,
     pub cmd_tx: Option<mpsc::Sender<StudioCmd>>,
+    last_auto_inspect: HashMap<String, std::time::Instant>,
 }
 
 impl Default for UiState {
@@ -50,6 +52,7 @@ impl Default for UiState {
             endpoint: default_ipc_endpoint(),
             msg_rx: None,
             cmd_tx: None,
+            last_auto_inspect: HashMap::new(),
         }
     }
 }
@@ -168,6 +171,35 @@ fn poll(s: &mut UiState, _clock: f64, _tx: &mut Tx) -> bool {
             changed |= s.core.apply(msg);
         }
     }
+    // Auto re-inspect: the broker sends capability patches to the app, not
+    // to controllers, so a changed tool/state/event count is our signal.
+    // Throttled per instance; the manual Refresh button stays instant.
+    if let Some(uri) = s.core.selected_app.clone() {
+        let stale = s.core.apps.get(&uri).is_some_and(|e| {
+            !e.inspected
+                || e.summary.as_ref().is_some_and(|sm| {
+                    sm.tool_count != e.tools.len()
+                        || sm.state_count != e.states.len()
+                        || sm.event_count != e.events.len()
+                })
+        });
+        if stale {
+            let now = std::time::Instant::now();
+            let due = s
+                .last_auto_inspect
+                .get(&uri)
+                .is_none_or(|t| now.duration_since(*t) > std::time::Duration::from_secs(10));
+            if due {
+                s.last_auto_inspect.insert(uri.clone(), now);
+                let id = issue_id();
+                s.issue(StudioCmd::InspectApp {
+                    req_id: id,
+                    instance_uri: uri,
+                });
+                changed = true;
+            }
+        }
+    }
     changed
 }
 
@@ -192,15 +224,36 @@ fn status_bar(s: &UiState, kit: &Kit) -> El {
     };
     let pending = s.core.pending.len();
     let frozen = if s.core.frozen { " · FROZEN" } else { "" };
-    text(format!(
-        "{conn} · {socket} · broker {version} · pending {pending} · dropped {} · apps {}{frozen} · {}",
-        s.core.events_dropped,
-        s.core.apps.len(),
-        s.core.status_note,
-    ))
-    .key("status")
-    .font(kit.ty.small)
-    .color(kit.c.text_muted)
+    let live = matches!(s.core.connection, ConnectionState::Live { .. });
+    col()
+        .key("status")
+        .w_full()
+        .gap(0.0)
+        .child(row().key("status-div").h(1.0).w_full().fill(kit.c.border_muted))
+        .child(
+            row()
+                .key("status-row")
+                .gap(6.0)
+                .center_y()
+                .child(
+                    icon(if live { &icons::CHECK } else { &icons::X }, 12.0)
+                        .key("status-icon")
+                        .color(if live { kit.c.text_base } else { kit.c.text_faint }),
+                )
+                .child(
+                    text(format!(
+                        "{conn} · {socket} · broker {version} · pending {pending} · dropped {} · apps {}{frozen} · {}",
+                        s.core.events_dropped,
+                        s.core.apps.len(),
+                        s.core.status_note,
+                    ))
+                    .key("status-text")
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+                ),
+        )
+        .px(12.0)
+        .py(6.0)
 }
 
 fn toolbar(s: &UiState, kit: &Kit) -> Toolbar {
@@ -218,6 +271,7 @@ fn toolbar(s: &UiState, kit: &Kit) -> Toolbar {
     bar = if s.core.frozen {
         bar.trailing(
             Button::new("Resume")
+                .icon(&icons::PLAY)
                 .variant(ButtonVariant::Contrast)
                 .on_press(|s: &mut UiState| {
                     let id = issue_id();
@@ -229,6 +283,7 @@ fn toolbar(s: &UiState, kit: &Kit) -> Toolbar {
     } else {
         bar.trailing(
             Button::new("Emergency Stop")
+                .icon(&icons::ZAP)
                 .variant(ButtonVariant::Danger)
                 .on_press(|s: &mut UiState| {
                     let id = issue_id();
@@ -252,6 +307,14 @@ fn banner(s: &UiState, kit: &Kit) -> Option<El> {
             .w_full()
             .gap(8.0)
             .center_y()
+            .px(16.0)
+            .py(8.0)
+            .fill(kit.c.danger.bg)
+            .child(
+                icon(&icons::ZAP, 16.0)
+                    .key("frozen-icon")
+                    .color(kit.c.danger.fg),
+            )
             .child(
                 text("BROKER FROZEN — invokes, tiles and snaps fail closed (-32007)")
                     .key("frozen-text")
@@ -272,19 +335,41 @@ fn banner(s: &UiState, kit: &Kit) -> Option<El> {
 }
 
 fn main_pane(s: &UiState, kit: &Kit) -> El {
-    match s.core.main_view {
+    let inner = match s.core.main_view {
         MainView::Explorer => explorer::inspector_main(s, kit),
         MainView::Runner => runner::runner_main(s, kit),
         MainView::Telemetry => telemetry::telemetry_main(s, kit),
         MainView::Audit => telemetry::audit_main(s, kit),
         MainView::Workspace => workspace::workspace_main(s, kit),
-    }
+    };
+    padded_scroll(inner, "mainpad", kit)
+}
+
+fn inspector_pane(s: &UiState, kit: &Kit) -> El {
+    padded_scroll(explorer::inspector_pane(s, kit), "insppad", kit)
+}
+
+/// Padded, scrollable pane body (mirrors `Sidebar`'s own scroll nesting:
+/// bounded ancestor → `min_h(0)` viewport → content).
+fn padded_scroll(inner: El, key: &str, _kit: &Kit) -> El {
+    col()
+        .key(key.to_string())
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .px(16.0)
+        .py(12.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .scroll_edge_fade(16.0)
+        .child(inner)
 }
 
 fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     let kit = Kit::neutral(cx.system_dark());
     let sidebar = explorer::app_sidebar(s, &kit);
-    let inspector = explorer::inspector_pane(s, &kit);
+    let inspector = inspector_pane(s, &kit);
     let split = SplitView::new(main_pane(s, &kit))
         .sidebar(&s.sidebar, |s: &mut UiState| &mut s.sidebar, sidebar)
         .inspector(&s.inspector, |s: &mut UiState| &mut s.inspector, inspector)

@@ -2,7 +2,9 @@
 
 Standalone native controller for `abusd`, built with
 [Rune](https://github.com/anomalyco/rune) (`dev` rev pinned in
-`../Cargo.lock`; see `vendor-rune/PIN`).
+`../Cargo.lock`; see `vendor-rune/PIN`). Icons:
+[Lucide](https://lucide.dev) (ISC, © Lucide contributors) — see
+`studio/src/icons.rs`.
 
 ## Layout
 

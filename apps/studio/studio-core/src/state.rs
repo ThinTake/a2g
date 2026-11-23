@@ -210,7 +210,8 @@ impl StudioState {
                 self.connection = c;
                 true
             }
-            StudioMsg::AppsListed(apps) => {
+            StudioMsg::AppsListed { req_id, apps } => {
+                self.pending.remove(&req_id);
                 let mut map = BTreeMap::new();
                 for s in apps {
                     let uri = s.instance_uri.clone();
@@ -237,11 +238,13 @@ impl StudioState {
                 true
             }
             StudioMsg::AppInspected {
+                req_id,
                 instance_uri,
                 tools,
                 states,
                 events,
             } => {
+                self.pending.remove(&req_id);
                 let entry = self
                     .apps
                     .entry(instance_uri.clone())
@@ -300,12 +303,8 @@ impl StudioState {
                 true
             }
             StudioMsg::EventBatch { events, .. } => {
-                if self.events_paused {
-                    // Buffer while paused so resume shows what arrived.
-                    self.buffer_events(events);
-                } else {
-                    self.buffer_events(events);
-                }
+                self.buffer_events(events.clone());
+                self.apply_lifecycle_events(&events);
                 true
             }
             StudioMsg::StateSnapshot {
@@ -355,11 +354,16 @@ impl StudioState {
                 self.last_error = Some(failure);
                 true
             }
-            StudioMsg::DisplaysListed(displays) => {
+            StudioMsg::DisplaysListed { req_id, displays } => {
+                self.pending.remove(&req_id);
                 self.displays = displays;
                 true
             }
-            StudioMsg::SnapshotsListed(ids) => {
+            StudioMsg::SnapshotsListed {
+                req_id,
+                snapshots: ids,
+            } => {
+                self.pending.remove(&req_id);
                 self.snapshots = ids;
                 true
             }
@@ -404,8 +408,9 @@ impl StudioState {
                 }
                 true
             }
-            StudioMsg::Frozen(f) => {
-                self.frozen = f;
+            StudioMsg::Frozen { req_id, frozen } => {
+                self.pending.remove(&req_id);
+                self.frozen = frozen;
                 true
             }
             StudioMsg::RequestFailed { req_id, failure } => {
@@ -445,6 +450,65 @@ impl StudioState {
             .iter()
             .find(|(_, e)| e.focused)
             .map(|(uri, _)| uri.as_str())
+    }
+
+    /// Event-driven registry updates (no polling round trip).
+    ///
+    /// - `*/events/session.disconnected` → drop the app immediately (the
+    ///   broker already purged it; payload carries `{instance}`).
+    /// - `*/events/window.focus_changed` → move the `@focused` marker for
+    ///   that app id (payload `{focused: bool}`, default true).
+    ///
+    /// Unknown instances are ignored; arrivals (registers) come via the
+    /// periodic `apps.list` refresh since the broker emits no register event.
+    fn apply_lifecycle_events(&mut self, events: &[BusEvent]) {
+        for e in events {
+            if let Some(rest) = e.topic.strip_suffix("/events/session.disconnected") {
+                let gone: Vec<String> = self
+                    .apps
+                    .keys()
+                    .filter(|uri| *uri == rest)
+                    .cloned()
+                    .collect();
+                for uri in gone {
+                    self.apps.remove(&uri);
+                    if self.selected_app.as_deref() == Some(uri.as_str()) {
+                        self.selected_app = None;
+                        self.selected_tool = None;
+                    }
+                    self.undo_available.remove(&uri);
+                }
+                if !self.apps.contains_key(rest) {
+                    // Fall back to the payload instance when the topic prefix
+                    // doesn't match a known canonical URI.
+                    if let Some(inst) = e.payload.get("instance").and_then(|v| v.as_str()) {
+                        self.apps.remove(inst);
+                        if self.selected_app.as_deref() == Some(inst) {
+                            self.selected_app = None;
+                            self.selected_tool = None;
+                        }
+                        self.undo_available.remove(inst);
+                    }
+                }
+            } else if let Some(rest) = e.topic.strip_suffix("/events/window.focus_changed") {
+                let focused = e
+                    .payload
+                    .get("focused")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                if focused {
+                    // Canonical prefix is `a2g://{app}/{instance}`.
+                    if let Some(addr) = rest.strip_prefix("a2g://") {
+                        let app_id = addr.split('/').next().unwrap_or("");
+                        for entry in self.apps.values_mut() {
+                            if entry.app_id == app_id {
+                                entry.focused = entry.instance_uri == rest;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Events after the glob filter (empty filter = all).
@@ -602,13 +666,16 @@ mod tests {
     #[test]
     fn apps_list_replaces_and_prunes() {
         let mut s = StudioState::default();
-        s.apply(StudioMsg::AppsListed(vec![
-            summ("a2g://a/1"),
-            summ("a2g://b/2"),
-        ]));
+        s.apply(StudioMsg::AppsListed {
+            req_id: "r".into(),
+            apps: vec![summ("a2g://a/1"), summ("a2g://b/2")],
+        });
         assert_eq!(s.apps.len(), 2);
         s.selected_app = Some("a2g://b/2".into());
-        s.apply(StudioMsg::AppsListed(vec![summ("a2g://a/1")]));
+        s.apply(StudioMsg::AppsListed {
+            req_id: "r".into(),
+            apps: vec![summ("a2g://a/1")],
+        });
         assert_eq!(s.apps.len(), 1);
         assert!(s.selected_app.is_none());
     }
@@ -667,6 +734,106 @@ mod tests {
         });
         assert!(s.frozen);
         assert!(s.last_error.unwrap().explain().contains("frozen"));
+    }
+
+    #[test]
+    fn every_success_arm_clears_its_pending() {
+        // Regression: success replies used to leave the UI pending map
+        // populated, so Refresh never resolved and the sweep later fired a
+        // phantom `-32000 Request timed out`.
+        let mut s = StudioState::default();
+        for id in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+            s.pending
+                .insert(id.into(), PendingKind::Generic("test".into()));
+        }
+        assert_eq!(s.pending.len(), 8);
+        s.apply(StudioMsg::AppsListed {
+            req_id: "a".into(),
+            apps: vec![],
+        });
+        s.apply(StudioMsg::AppInspected {
+            req_id: "b".into(),
+            instance_uri: "x".into(),
+            tools: vec![],
+            states: vec![],
+            events: vec![],
+        });
+        s.apply(StudioMsg::DisplaysListed {
+            req_id: "c".into(),
+            displays: vec![],
+        });
+        s.apply(StudioMsg::SnapshotsListed {
+            req_id: "d".into(),
+            snapshots: vec![],
+        });
+        s.apply(StudioMsg::Frozen {
+            req_id: "e".into(),
+            frozen: true,
+        });
+        s.apply(StudioMsg::StateSnapshot {
+            req_id: "f".into(),
+            uri: "u".into(),
+            revision: 1,
+            snapshot: serde_json::json!({}),
+        });
+        s.apply(StudioMsg::TileResult {
+            req_id: "g".into(),
+            result: Ok(serde_json::json!({})),
+        });
+        s.apply(StudioMsg::WindowResult {
+            req_id: "h".into(),
+            result: Ok(serde_json::json!({})),
+        });
+        assert!(s.pending.is_empty(), "{:?}", s.pending.keys());
+    }
+
+    #[test]
+    fn disconnect_event_drops_app_without_poll() {
+        let mut s = StudioState::default();
+        s.apply(StudioMsg::AppsListed {
+            req_id: "r".into(),
+            apps: vec![summ("a2g://a/1"), summ("a2g://b/2")],
+        });
+        s.selected_app = Some("a2g://b/2".into());
+        s.apply(StudioMsg::EventBatch {
+            subscription_id: "s".into(),
+            events: vec![BusEvent {
+                topic: "a2g://b/2/events/session.disconnected".into(),
+                timestamp: 1,
+                payload: serde_json::json!({"instance": "a2g://b/2"}),
+            }],
+        });
+        assert_eq!(s.apps.len(), 1);
+        assert!(!s.apps.contains_key("a2g://b/2"));
+        assert!(s.selected_app.is_none());
+        // The batch itself is still buffered for the tail.
+        assert_eq!(s.events.len(), 1);
+    }
+
+    #[test]
+    fn focus_event_moves_marker_within_app() {
+        let mut focused = summ("a2g://a/1");
+        focused.app_id = Some("a".into());
+        let mut other = summ("a2g://a/2");
+        other.app_id = Some("a".into());
+        let mut s = StudioState::default();
+        s.apply(StudioMsg::AppsListed {
+            req_id: "r".into(),
+            apps: vec![focused, other],
+        });
+        // Mark win-2 focused via event (win-1 was focused in the list).
+        s.apps.get_mut("a2g://a/1").unwrap().focused = true;
+        s.apply(StudioMsg::EventBatch {
+            subscription_id: "s".into(),
+            events: vec![BusEvent {
+                topic: "a2g://a/2/events/window.focus_changed".into(),
+                timestamp: 2,
+                payload: serde_json::json!({"focused": true}),
+            }],
+        });
+        assert!(!s.apps["a2g://a/1"].focused);
+        assert!(s.apps["a2g://a/2"].focused);
+        assert_eq!(s.focused_instance(), Some("a2g://a/2"));
     }
 
     fn summ(uri: &str) -> AppSummary {

@@ -1,11 +1,12 @@
 //! Visual workspace controller: snap grid, tile presets, snapshots (M6.6).
 
-use rune::{col, row, text, El};
+use rune::{col, icon, row, text, El};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 
 use studio_core::messages::StudioCmd;
 
 use super::explorer::section_title;
+use crate::icons;
 use crate::shell::{issue_id, UiState};
 
 const ZONES: &[&str] = &[
@@ -43,20 +44,31 @@ pub fn workspace_main(s: &UiState, kit: &Kit) -> El {
     }
     for d in &s.core.displays {
         root = root.child(
-            text(format!(
-                "{} · {} · {}x{} work {}x{} @{}x{}",
-                d.display_id,
-                if d.is_primary { "primary" } else { "secondary" },
-                d.bounds.width,
-                d.bounds.height,
-                d.work_area.width,
-                d.work_area.height,
-                d.scale_factor,
-                d.scale_factor,
-            ))
-            .key(format!("display-{}", d.display_id))
-            .font(kit.ty.ui)
-            .color(kit.c.text_base),
+            row()
+                .key(format!("displayrow-{}", d.display_id))
+                .gap(6.0)
+                .center_y()
+                .child(
+                    icon(&icons::MONITOR, 16.0)
+                        .key(format!("displayicon-{}", d.display_id))
+                        .color(kit.c.icon_muted),
+                )
+                .child(
+                    text(format!(
+                        "{} · {} · {}x{} work {}x{} @{}x{}",
+                        d.display_id,
+                        if d.is_primary { "primary" } else { "secondary" },
+                        d.bounds.width,
+                        d.bounds.height,
+                        d.work_area.width,
+                        d.work_area.height,
+                        d.scale_factor,
+                        d.scale_factor,
+                    ))
+                    .key(format!("display-{}", d.display_id))
+                    .font(kit.ty.ui)
+                    .color(kit.c.text_base),
+                ),
         );
     }
 

@@ -137,12 +137,16 @@ fn populated() -> StudioState {
         socket: "test".into(),
         broker_version: "0.2.0".into(),
     }));
-    s.apply(StudioMsg::AppsListed(vec![
-        summary("a2g://alpha.app/win-1", "alpha.app", 111, "Alpha", true),
-        summary("a2g://beta.app/win-2", "beta.app", 222, "Beta", false),
-        summary("a2g://gamma.app/win-3", "gamma.app", 333, "Gamma", false),
-    ]));
+    s.apply(StudioMsg::AppsListed {
+        req_id: "scene".into(),
+        apps: vec![
+            summary("a2g://alpha.app/win-1", "alpha.app", 111, "Alpha", true),
+            summary("a2g://beta.app/win-2", "beta.app", 222, "Beta", false),
+            summary("a2g://gamma.app/win-3", "gamma.app", 333, "Gamma", false),
+        ],
+    });
     s.apply(StudioMsg::AppInspected {
+        req_id: "scene".into(),
         instance_uri: "a2g://alpha.app/win-1".into(),
         tools: vec![
             destructive_tool(),
@@ -294,32 +298,41 @@ fn audit_scene() -> StudioState {
 
 fn frozen() -> StudioState {
     let mut s = populated();
-    s.apply(StudioMsg::Frozen(true));
+    s.apply(StudioMsg::Frozen {
+        req_id: "scene".into(),
+        frozen: true,
+    });
     s
 }
 
 fn workspace() -> StudioState {
     let mut s = populated();
     s.main_view = crate::state::MainView::Workspace;
-    s.apply(StudioMsg::DisplaysListed(vec![DisplayInfo {
-        display_id: "display-primary".into(),
-        name: "\\\\.\\DISPLAY1".into(),
-        is_primary: true,
-        scale_factor: 1.0,
-        bounds: LogicalRect {
-            x: 0.0,
-            y: 0.0,
-            width: 1600.0,
-            height: 1000.0,
-        },
-        work_area: LogicalRect {
-            x: 0.0,
-            y: 0.0,
-            width: 1600.0,
-            height: 952.0,
-        },
-    }]));
-    s.apply(StudioMsg::SnapshotsListed(vec!["pre-agent-session".into()]));
+    s.apply(StudioMsg::DisplaysListed {
+        req_id: "scene".into(),
+        displays: vec![DisplayInfo {
+            display_id: "display-primary".into(),
+            name: "\\\\.\\DISPLAY1".into(),
+            is_primary: true,
+            scale_factor: 1.0,
+            bounds: LogicalRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1600.0,
+                height: 1000.0,
+            },
+            work_area: LogicalRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1600.0,
+                height: 952.0,
+            },
+        }],
+    });
+    s.apply(StudioMsg::SnapshotsListed {
+        req_id: "scene".into(),
+        snapshots: vec!["pre-agent-session".into()],
+    });
     s
 }
 

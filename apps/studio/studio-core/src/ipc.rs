@@ -105,6 +105,8 @@ enum BootstrapStep {
     Subscribe,
     Displays,
     Snapshots,
+    /// Silent periodic re-list (emits `AppsListed` only, no status churn).
+    Refresh,
 }
 
 async fn worker_loop(endpoint: String, emit: Emitter, mut cmd_rx: mpsc::Receiver<StudioCmd>) {
@@ -161,6 +163,8 @@ async fn run_session(
     let mut inspected: Vec<String> = Vec::new();
     let mut inspect_cursor = 0usize;
     let mut sweep = tokio::time::interval(std::time::Duration::from_secs(5));
+    // Set while a silent refresh is in flight; cleared on its reply.
+    let mut refresh_out = false;
 
     loop {
         tokio::select! {
@@ -193,16 +197,31 @@ async fn run_session(
                     .collect();
                 for (id, kind) in stale {
                     pending.remove(&id);
-                    if let PendingKind::Cmd(cmd) = kind {
-                        let req_id = cmd.req_id().to_string();
-                        route_failure(
-                            emit,
-                            cmd,
-                            req_id,
-                            RpcFailure::new(-32000, "Request timed out (no broker reply in 15s)"),
-                        )
-                        .await;
+                    match kind {
+                        PendingKind::Cmd(cmd) => {
+                            let req_id = cmd.req_id().to_string();
+                            route_failure(
+                                emit,
+                                cmd,
+                                req_id,
+                                RpcFailure::new(-32000, "Request timed out (no broker reply in 15s)"),
+                            )
+                            .await;
+                        }
+                        // A dead silent refresh just stops blocking the next one.
+                        PendingKind::Bootstrap(BootstrapStep::Refresh) => {
+                            refresh_out = false;
+                        }
+                        PendingKind::Bootstrap(_) => {}
                     }
+                }
+                // Silent registry refresh: picks up new registrations (the
+                // broker emits no register event) and clears dead rows even
+                // if a disconnect broadcast was missed. Reads are idempotent.
+                if !refresh_out {
+                    refresh_out = true;
+                    let (m, p) = payloads::list_apps();
+                    queue_bootstrap(emit, &mut writer, &mut pending, BootstrapStep::Refresh, m, p).await;
                 }
             }
             line = lines.next_line() => {
@@ -215,7 +234,7 @@ async fn run_session(
                     }
                     Frame::Response { id, body } => {
                         if let Some(p) = pending.remove(&id) {
-                            handle_response(emit, endpoint, p.kind, &body, &mut inspected, &mut inspect_cursor, &mut pending, &mut writer).await;
+                            handle_response(emit, endpoint, &id, p.kind, &body, &mut inspected, &mut inspect_cursor, &mut pending, &mut refresh_out, &mut writer).await;
                         }
                     }
                 }
@@ -302,6 +321,7 @@ async fn handle_notification(
                 // Re-inspect the instance to pick up the new shape.
                 let _ = emit
                     .emit(StudioMsg::AppInspected {
+                        req_id: String::new(),
                         instance_uri: p.instance_uri.clone(),
                         tools: p.tools_added,
                         states: p.states_added,
@@ -323,11 +343,13 @@ async fn handle_notification(
 async fn handle_response<W>(
     emit: &Emitter,
     endpoint: &str,
+    id: &str,
     kind: PendingKind,
     body: &serde_json::Value,
     inspected: &mut Vec<String>,
     cursor: &mut usize,
     pending: &mut std::collections::HashMap<String, Pending>,
+    refresh_out: &mut bool,
     writer: &mut W,
 ) where
     W: tokio::io::AsyncWriteExt + Unpin,
@@ -347,7 +369,12 @@ async fn handle_response<W>(
                 let req_id = cmd.req_id().to_string();
                 route_failure(emit, cmd, req_id, failure).await;
             }
-            PendingKind::Bootstrap(_) => {
+            PendingKind::Bootstrap(step) => {
+                if matches!(step, BootstrapStep::Refresh) {
+                    // A failed silent refresh is not a connection failure.
+                    *refresh_out = false;
+                    return;
+                }
                 let _ = emit
                     .emit(StudioMsg::ConnectionChanged(
                         crate::messages::ConnectionState::Offline {
@@ -377,7 +404,12 @@ async fn handle_response<W>(
                             broker_version: a2g_protocol::PROTOCOL_VERSION.to_string(),
                         }))
                         .await;
-                    let _ = emit.emit(StudioMsg::AppsListed(list.apps.clone())).await;
+                    let _ = emit
+                        .emit(StudioMsg::AppsListed {
+                            req_id: id.to_string(),
+                            apps: list.apps.clone(),
+                        })
+                        .await;
                     *inspected = list.apps.iter().map(|a| a.instance_uri.clone()).collect();
                     *cursor = 0;
                     send_next_inspect(emit, writer, pending, inspected, cursor).await;
@@ -387,6 +419,7 @@ async fn handle_response<W>(
                 if let Ok(r) = serde_json::from_value::<a2g_protocol::AppsInspectResult>(result) {
                     let _ = emit
                         .emit(StudioMsg::AppInspected {
+                            req_id: id.to_string(),
                             instance_uri: r.instance_uri.clone(),
                             tools: r.tools,
                             states: r.states,
@@ -404,7 +437,12 @@ async fn handle_response<W>(
                     if let Ok(displays) = serde_json::from_value::<Vec<a2g_protocol::DisplayInfo>>(
                         serde_json::Value::Array(arr.clone()),
                     ) {
-                        let _ = emit.emit(StudioMsg::DisplaysListed(displays)).await;
+                        let _ = emit
+                            .emit(StudioMsg::DisplaysListed {
+                                req_id: id.to_string(),
+                                displays,
+                            })
+                            .await;
                     }
                 }
             }
@@ -418,7 +456,23 @@ async fn handle_response<W>(
                             .collect()
                     })
                     .unwrap_or_default();
-                let _ = emit.emit(StudioMsg::SnapshotsListed(ids)).await;
+                let _ = emit
+                    .emit(StudioMsg::SnapshotsListed {
+                        req_id: id.to_string(),
+                        snapshots: ids,
+                    })
+                    .await;
+            }
+            BootstrapStep::Refresh => {
+                *refresh_out = false;
+                if let Ok(list) = serde_json::from_value::<a2g_protocol::AppsListResult>(result) {
+                    let _ = emit
+                        .emit(StudioMsg::AppsListed {
+                            req_id: id.to_string(),
+                            apps: list.apps,
+                        })
+                        .await;
+                }
             }
         },
     }
@@ -461,8 +515,10 @@ async fn send_next_inspect<W>(
         queue_bootstrap(emit, writer, pending, BootstrapStep::Inspect, m, p).await;
     } else {
         // After inspects: subscribe + auxiliary lists (responses correlated
-        // through the same pending map).
-        let (m, p) = payloads::subscribe_events(vec!["*".into()], None);
+        // through the same pending map). The catch-all pattern needs the full
+        // `a2g://` shape — bare `"*"` never parses (`A2gPattern` requires the
+        // scheme) and would match nothing.
+        let (m, p) = payloads::subscribe_events(vec!["a2g://*/*/*/*".into()], None);
         queue_bootstrap(emit, writer, pending, BootstrapStep::Subscribe, m, p).await;
         let (m, p) = payloads::list_displays();
         queue_bootstrap(emit, writer, pending, BootstrapStep::Displays, m, p).await;
@@ -479,13 +535,19 @@ async fn route_result(emit: &Emitter, cmd: StudioCmd, result: serde_json::Value)
     match cmd {
         StudioCmd::ListApps { .. } => {
             if let Ok(l) = serde_json::from_value::<a2g_protocol::AppsListResult>(result) {
-                let _ = emit.emit(StudioMsg::AppsListed(l.apps)).await;
+                let _ = emit
+                    .emit(StudioMsg::AppsListed {
+                        req_id,
+                        apps: l.apps,
+                    })
+                    .await;
             }
         }
         StudioCmd::InspectApp { instance_uri, .. } => {
             if let Ok(r) = serde_json::from_value::<a2g_protocol::AppsInspectResult>(result) {
                 let _ = emit
                     .emit(StudioMsg::AppInspected {
+                        req_id,
                         instance_uri,
                         tools: r.tools,
                         states: r.states,
@@ -539,7 +601,12 @@ async fn route_result(emit: &Emitter, cmd: StudioCmd, result: serde_json::Value)
         }
         StudioCmd::ListDisplays { .. } => {
             if let Ok(v) = serde_json::from_value::<Vec<a2g_protocol::DisplayInfo>>(result) {
-                let _ = emit.emit(StudioMsg::DisplaysListed(v)).await;
+                let _ = emit
+                    .emit(StudioMsg::DisplaysListed {
+                        req_id,
+                        displays: v,
+                    })
+                    .await;
             }
         }
         StudioCmd::SnapWindow { .. } | StudioCmd::ConfigureWindow { .. } => {
@@ -576,13 +643,28 @@ async fn route_result(emit: &Emitter, cmd: StudioCmd, result: serde_json::Value)
                         .collect()
                 })
                 .unwrap_or_default();
-            let _ = emit.emit(StudioMsg::SnapshotsListed(ids)).await;
+            let _ = emit
+                .emit(StudioMsg::SnapshotsListed {
+                    req_id,
+                    snapshots: ids,
+                })
+                .await;
         }
         StudioCmd::EmergencyStop { .. } => {
-            let _ = emit.emit(StudioMsg::Frozen(true)).await;
+            let _ = emit
+                .emit(StudioMsg::Frozen {
+                    req_id,
+                    frozen: true,
+                })
+                .await;
         }
         StudioCmd::Resume { .. } => {
-            let _ = emit.emit(StudioMsg::Frozen(false)).await;
+            let _ = emit
+                .emit(StudioMsg::Frozen {
+                    req_id,
+                    frozen: false,
+                })
+                .await;
         }
         // Intercepted before send; no broker reply will ever arrive.
         StudioCmd::RefreshAudit { .. } => {}

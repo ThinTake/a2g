@@ -2,7 +2,13 @@
 //!
 //! Headless-first: `--list-scenes`, `--snap`, `--tree`, and `--once` run
 //! without a GPU window. The live GUI (`rune::run`) is wired in `shell`.
+//!
+//! On Windows this is a GUI-subsystem binary: double-clicking opens no
+//! console window. Output flags (`--once`, `--tree`, `--list-scenes`) still
+//! print when launched from a terminal (inherited console).
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod icons;
 mod shell;
 mod views;
 

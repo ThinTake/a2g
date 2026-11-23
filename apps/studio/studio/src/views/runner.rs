@@ -9,6 +9,7 @@ use studio_core::schema_form::{
 };
 
 use super::explorer::section_title;
+use crate::icons;
 use crate::shell::{issue_id, UiState};
 
 const VISUAL_MODES: &[&str] = &["fast", "telegraph", "confirm", "step_by_step"];
@@ -127,6 +128,7 @@ pub fn runner_main(s: &UiState, kit: &Kit) -> El {
         } else {
             "Execute"
         })
+        .icon(&icons::PLAY)
         .variant(ButtonVariant::Contrast)
         .disabled(!valid || frozen)
         .on_press(move |s: &mut UiState| {
@@ -282,6 +284,7 @@ fn result_drawer(s: &UiState, kit: &Kit, app: &str) -> El {
                 let app2 = app.to_string();
                 root = root.child(
                     Button::new("Undo")
+                        .icon(&icons::UNDO)
                         .variant(ButtonVariant::Outline)
                         .on_press(move |s: &mut UiState| {
                             let id = issue_id();
@@ -511,6 +514,7 @@ fn field_el(s: &UiState, kit: &Kit, f: &FormField) -> El {
                     .gap(4.0)
                     .child(
                         Button::new("Add item")
+                            .icon(&icons::PLUS)
                             .variant(ButtonVariant::Ghost)
                             .on_press(move |s: &mut UiState| {
                                 let mut arr = s
@@ -529,6 +533,7 @@ fn field_el(s: &UiState, kit: &Kit, f: &FormField) -> El {
                     )
                     .child(
                         Button::new("Remove last")
+                            .icon(&icons::X)
                             .variant(ButtonVariant::Ghost)
                             .on_press(move |s: &mut UiState| {
                                 let mut arr = s

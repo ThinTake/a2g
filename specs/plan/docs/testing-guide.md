@@ -184,9 +184,11 @@ registration dies with the connection, so hold it open), then:
 cd apps/studio
 cargo test
 # expected: 0 failed
-#  studio-core: 24 (framing/classify, payload names, schema build/validate/
-#    assemble/escalate, store apply incl. deltas/flash/ring-drops, audit tail
-#    + rotation, headless tree, scene registry sanity)
+#  studio-core: 27 (framing/classify, payload names incl. catch-all
+#    subscribe shape, schema build/validate/assemble/escalate, store apply
+#    incl. deltas/flash/ring-drops, pending cleared on every success arm,
+#    disconnect/focus lifecycle events, audit tail + rotation, headless tree,
+#    scene registry sanity)
 #  studio shell: 8 headless Rune Runtime (every scene frames; offline/populated/
 #    frozen/runner/telemetry/workspace keys present; shell scenes == core registry)
 #  form_matrix: 4 (schema class → control kind contract)
