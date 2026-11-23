@@ -242,3 +242,62 @@ describe("useA2GEvent", () => {
     expect(seen[0]).toBe(seen[seen.length - 1]);
   });
 });
+
+describe("spec object forms (§13)", () => {
+  it("useA2GTool({ name, description, ... }) registers with description", async () => {
+    vi.spyOn(A2GClient.prototype, "connect").mockResolvedValue(undefined);
+    vi.spyOn(A2GClient.prototype, "register").mockResolvedValue({} as never);
+    vi.spyOn(A2GClient.prototype, "close").mockResolvedValue(undefined);
+    vi.spyOn(A2GClient.prototype, "notify").mockImplementation(() => undefined);
+    const registerSpy = vi.spyOn(A2GClient.prototype, "registerTool");
+    const Comp = (): React.JSX.Element => {
+      useA2GTool({
+        name: "timeline.seek",
+        description: "Moves the playhead",
+        tier: "mutate",
+        defaultVisualMode: "telegraph",
+        inputSchema: { type: "object" },
+        handler: async () => ({ ok: true }),
+      });
+      return el("div", null, "tool");
+    };
+    const { unmount } = render(el(AgentBusProvider, { token: "t", appId: "a", instanceId: "w" }, el(Comp, null)));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(registerSpy).toHaveBeenCalledTimes(1);
+    expect(registerSpy.mock.calls[0]?.[0]).toBe("timeline.seek");
+    expect(registerSpy.mock.calls[0]?.[2]).toMatchObject({ description: "Moves the playhead" });
+    unmount();
+  });
+
+  it("useA2GState({ name, description, value }) syncs external value", async () => {
+    vi.spyOn(A2GClient.prototype, "connect").mockResolvedValue(undefined);
+    vi.spyOn(A2GClient.prototype, "register").mockResolvedValue({} as never);
+    vi.spyOn(A2GClient.prototype, "close").mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(A2GClient.prototype, "notify").mockImplementation(() => undefined);
+    const Comp = ({ playheadMs }: { playheadMs: number }): React.JSX.Element => {
+      useA2GState({ name: "timeline.state", description: "playhead", value: { playheadMs } });
+      return el("div", null, String(playheadMs));
+    };
+    const Wrap = (): React.JSX.Element => {
+      const [ms, setMs] = useState(0);
+      (globalThis as unknown as { __setMs?: typeof setMs }).__setMs = setMs;
+      return el(Comp, { playheadMs: ms });
+    };
+    const { unmount } = render(el(AgentBusProvider, { token: "t", appId: "a", instanceId: "w" }, el(Wrap, null)));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    const setMs = (globalThis as unknown as { __setMs: (n: number) => void }).__setMs;
+    await act(async () => {
+      setMs(2400);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const deltas = notifySpy.mock.calls.filter((c) => c[0] === "a2g.state.delta");
+    expect(deltas.length).toBeGreaterThanOrEqual(1);
+    unmount();
+  });
+});

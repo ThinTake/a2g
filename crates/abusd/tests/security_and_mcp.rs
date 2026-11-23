@@ -729,20 +729,49 @@ async fn tier2_focused_tools_mirroring_and_calls() {
     );
     assert!(!names.iter().any(|n| n.contains("other")), "{names:?}");
 
-    // Tier-2 call routes like agentbus_call_tool (deferred shape).
-    let call = dispatch_mcp(
+    // Tier-2 call forwards live like agentbus_call_tool (§9.1): app receives
+    // `a2g.tool.invoke`, MCP resolves with the app's live result.
+    let broker_c = broker.clone();
+    let mcp_call = tokio::spawn(async move {
+        dispatch_mcp(
+            broker_c,
+            "tools/call",
+            json!({"name": "app_studio_j2v_editor__timeline.seek",
+                   "arguments": {"arguments": {"timestampMs": 3}}}),
+            Some(json!(2)),
+            true,
+            "t",
+        )
+        .await
+        .unwrap()
+    });
+    // App-a gets the forwarded invoke; answer it like a live GUI would.
+    let fwd = recv_value(&mut a_rx).await;
+    assert_eq!(fwd["method"], json!("a2g.tool.invoke"));
+    let corr = fwd["id"].as_str().unwrap().to_string();
+    handle_line(
         broker.clone(),
-        "tools/call",
-        json!({"name": "app_studio_j2v_editor__timeline.seek",
-               "arguments": {"arguments": {"timestampMs": 3}}}),
-        Some(json!(2)),
-        true,
-        "t",
+        "app-a".to_string(),
+        serde_json::to_string(&serde_json::json!({
+            "jsonrpc": "2.0", "id": corr,
+            "result": {
+                "status": "completed",
+                "resolvedInstance": "a2g://studio.j2v.editor/win-1",
+                "actionId": "act-1",
+                "undoAvailable": true,
+                "durationMs": 5,
+                "data": {"at": 3}
+            }
+        }))
+        .unwrap(),
     )
-    .await
-    .unwrap();
-    assert_eq!(call["result"]["tool"], json!("timeline.seek"));
-    assert_eq!(call["result"]["deferred"], json!(true));
+    .await;
+    let call = tokio::time::timeout(Duration::from_secs(5), mcp_call)
+        .await
+        .expect("mcp call timed out")
+        .unwrap();
+    assert_eq!(call["result"]["status"], json!("completed"));
+    assert_eq!(call["result"]["data"], json!({"at": 3}));
 
     // Unknown slug → -32005. Disabled flag + Tier-2 name → -32601 hint.
     let stale = dispatch_mcp(
@@ -798,6 +827,71 @@ action = "deny"
         focused_tools::slugify("studio.j2v.editor"),
         "studio_j2v_editor"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Trust tiers (§3.1, §11.1): IPC registers as attested_local, WS as
+// unattested_ws, and WS cannot squat an appId claimed by IPC.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn trust_tier_propagates_and_ws_cannot_squat_ipc_claim() {
+    let broker = Broker::with_options(None, Duration::from_secs(60), Duration::from_secs(60));
+    broker
+        .conn_trust
+        .insert("ipc-conn".to_string(), "attested_local".to_string());
+    broker
+        .conn_trust
+        .insert("ws-conn".to_string(), "unattested_ws".to_string());
+    let (ipc_tx, mut ipc_rx) = mpsc::channel::<String>(64);
+    let (ws_tx, mut ws_rx) = mpsc::channel::<String>(64);
+    broker.senders.insert("ipc-conn".to_string(), ipc_tx);
+    broker.senders.insert("ws-conn".to_string(), ws_tx);
+
+    // IPC claims the appId.
+    handle_line(
+        broker.clone(),
+        "ipc-conn".to_string(),
+        serde_json::to_string(&RpcRequest::new(
+            "reg-ipc",
+            "a2g.session.register",
+            json!({"manifest": manifest("studio.j2v.editor", "win-1", true, false)}),
+        ))
+        .unwrap(),
+    )
+    .await;
+    let ipc_reply = recv_value(&mut ipc_rx).await;
+    assert_eq!(ipc_reply["result"]["trustTier"], json!("attested_local"));
+
+    // WS with the same appId is rejected (§11.1).
+    handle_line(
+        broker.clone(),
+        "ws-conn".to_string(),
+        serde_json::to_string(&RpcRequest::new(
+            "reg-ws",
+            "a2g.session.register",
+            json!({"manifest": manifest("studio.j2v.editor", "win-2", false, false)}),
+        ))
+        .unwrap(),
+    )
+    .await;
+    let ws_reply = recv_value(&mut ws_rx).await;
+    assert_eq!(ws_reply["error"]["code"], json!(-32006));
+
+    // WS claiming a FRESH appId succeeds as unattested_ws.
+    handle_line(
+        broker.clone(),
+        "ws-conn".to_string(),
+        serde_json::to_string(&RpcRequest::new(
+            "reg-ws2",
+            "a2g.session.register",
+            json!({"manifest": manifest("other.app", "win-9", false, false)}),
+        ))
+        .unwrap(),
+    )
+    .await;
+    let ws2_reply = recv_value(&mut ws_rx).await;
+    assert_eq!(ws2_reply["result"]["trustTier"], json!("unattested_ws"));
 }
 
 #[tokio::test]

@@ -134,9 +134,22 @@ export function showConfirmPopover(
   el: HTMLElement | null,
   preview: string,
   opts?: { timeoutMs?: number },
-): { promise: Promise<boolean>; dismiss: () => void; clickApprove: () => void; clickReject: () => void } {
+): {
+  promise: Promise<boolean>;
+  dismiss: () => void;
+  clickApprove: () => void;
+  clickReject: () => void;
+  /** True when the 60s timer fired (§12: -32003 vs -32002). */
+  timedOut: boolean;
+} {
   if (typeof globalThis.document === "undefined") {
-    return { promise: Promise.resolve(true), dismiss() {}, clickApprove() {}, clickReject() {} };
+    return {
+      promise: Promise.resolve(true),
+      dismiss() {},
+      clickApprove() {},
+      clickReject() {},
+      timedOut: false,
+    };
   }
   const { root } = ensureRoot();
   ensureStyle(root);
@@ -195,9 +208,25 @@ export function showConfirmPopover(
       clickReject();
     }
   });
-  const timer = setTimeout(() => clickReject(), opts?.timeoutMs ?? 60_000);
+  const handle: {
+    promise: Promise<boolean>;
+    dismiss: () => void;
+    clickApprove: () => void;
+    clickReject: () => void;
+    timedOut: boolean;
+  } = {
+    promise,
+    dismiss,
+    clickApprove,
+    clickReject,
+    timedOut: false,
+  };
+  const timer = setTimeout(() => {
+    handle.timedOut = true;
+    clickReject();
+  }, opts?.timeoutMs ?? 60_000);
   if (typeof (approve as HTMLElement).focus === "function") approve.focus();
-  return { promise, dismiss, clickApprove, clickReject };
+  return handle;
 }
 
 export function showStepPopover(

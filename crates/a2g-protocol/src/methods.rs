@@ -8,6 +8,42 @@ use crate::manifest::{
 };
 use crate::state::Rfc6902PatchOperation;
 
+/// Back-compat normalization for pre-0.2 payloads that used legacy keys
+/// (`instance` → `targetInstance`, `preset` → `layout`,
+/// `snapshot` → `snapshotId`). Called before `serde_json::from_value` so the
+/// wire structs stay clean (ts-rs has no `alias` support and warns on it).
+pub fn normalize_compat_keys(value: &mut serde_json::Value) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    if !obj.contains_key("targetInstance") {
+        if let Some(v) = obj.get("instance").cloned() {
+            obj.insert("targetInstance".into(), v);
+        }
+    }
+    if !obj.contains_key("layout") {
+        if let Some(v) = obj.get("preset").cloned() {
+            obj.insert("layout".into(), v);
+        }
+    }
+    if !obj.contains_key("snapshotId") {
+        if let Some(v) = obj.get("snapshot").cloned() {
+            obj.insert("snapshotId".into(), v);
+        }
+    }
+    if let Some(slots) = obj.get_mut("slots").and_then(|s| s.as_array_mut()) {
+        for s in slots.iter_mut() {
+            if let Some(so) = s.as_object_mut() {
+                if !so.contains_key("targetInstance") {
+                    if let Some(v) = so.get("instance").cloned() {
+                        so.insert("targetInstance".into(), v);
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ---------- a2g.session.register (§5.1) ----------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
@@ -353,7 +389,7 @@ pub struct AppsInspectResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[ts(export)]
 pub struct WindowSnapParams {
-    #[serde(rename = "targetInstance", alias = "instance")]
+    #[serde(rename = "targetInstance")]
     pub target_instance: String,
     pub zone: String,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "displayId")]
@@ -378,7 +414,7 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[ts(export)]
 pub struct WindowConfigureParams {
-    #[serde(rename = "targetInstance", alias = "instance")]
+    #[serde(rename = "targetInstance")]
     pub target_instance: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<crate::window::LogicalRect>,
@@ -404,7 +440,7 @@ pub struct WindowConfigureParams {
 pub struct TileSlot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    #[serde(rename = "targetInstance", alias = "instance")]
+    #[serde(rename = "targetInstance")]
     pub target_instance: String,
     #[serde(default)]
     pub focus: bool,
@@ -415,7 +451,7 @@ pub struct TileSlot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[ts(export)]
 pub struct WorkspaceTileParams {
-    #[serde(default, alias = "preset")]
+    #[serde(default)]
     pub layout: String,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "displayId")]
     pub display_id: Option<String>,
@@ -467,7 +503,7 @@ impl WorkspaceTileParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[ts(export)]
 pub struct WorkspaceRestoreParams {
-    #[serde(rename = "snapshotId", alias = "snapshot")]
+    #[serde(rename = "snapshotId")]
     pub snapshot_id: String,
 }
 

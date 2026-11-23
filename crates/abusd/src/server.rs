@@ -41,7 +41,9 @@ where
     broker.senders.insert(conn_id.clone(), tx);
     // Audit trust level is the TRANSPORT ("ipc" here; the attestation tier
     // in `_trust` is a separate concept kept for future hardening).
-    broker.conn_trust.insert(conn_id.clone(), "ipc".to_string());
+    broker
+        .conn_trust
+        .insert(conn_id.clone(), "attested_local".to_string());
     broker
         .last_seen
         .insert(conn_id.clone(), std::time::Instant::now());

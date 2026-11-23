@@ -1,13 +1,47 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useAgentBus } from "./provider.js";
 
+export interface A2GStateSpec<T> {
+  name: string;
+  description?: string | undefined;
+  /** Live value from existing component/store state (§13): synced on change. */
+  value: T;
+  schema?: Record<string, unknown> | undefined;
+  debounceMs?: number | undefined;
+}
+
+/**
+ * Legacy owned-state form: `useA2GState(name, initial, opts)` owns the value
+ * and returns `[value, setValue]` like `useState`.
+ */
 export function useA2GState<T>(
   name: string,
   initial: T,
   opts?: { debounceMs?: number | undefined; description?: string | undefined; schema?: Record<string, unknown> | undefined },
-): [T, Dispatch<SetStateAction<T>>] {
+): [T, Dispatch<SetStateAction<T>>];
+/**
+ * Spec form (§13): `useA2GState({ name, description, value })` synchronizes
+ * existing component/store state without owning it. Returns void.
+ */
+export function useA2GState<T>(spec: A2GStateSpec<T>): void;
+export function useA2GState<T>(
+  nameOrSpec: string | A2GStateSpec<T>,
+  initial?: T,
+  opts?: { debounceMs?: number | undefined; description?: string | undefined; schema?: Record<string, unknown> | undefined },
+): [T, Dispatch<SetStateAction<T>>] | void {
   const client = useAgentBus();
-  const [value, setValue] = useState<T>(initial);
+  const isSpec = typeof nameOrSpec === "object" && nameOrSpec !== null;
+  const name = isSpec ? (nameOrSpec as A2GStateSpec<T>).name : (nameOrSpec as string);
+  const description = isSpec
+    ? (nameOrSpec as A2GStateSpec<T>).description
+    : opts?.description;
+  const schema = isSpec ? (nameOrSpec as A2GStateSpec<T>).schema : opts?.schema;
+  const debounceMs = isSpec ? (nameOrSpec as A2GStateSpec<T>).debounceMs : opts?.debounceMs;
+  const externalValue = isSpec ? (nameOrSpec as A2GStateSpec<T>).value : undefined;
+
+  const [value, setValue] = useState<T>(() =>
+    isSpec ? (nameOrSpec as A2GStateSpec<T>).value : (initial as T),
+  );
   const valueRef = useRef(value);
   valueRef.current = value;
   const uriRef = useRef<string | null>(null);
@@ -25,20 +59,15 @@ export function useA2GState<T>(
 
   useEffect(() => {
     const uri = client.registerState(name, valueRef.current, {
-      ...(opts?.description !== undefined ? { description: opts.description } : {}),
-      ...(opts?.schema !== undefined ? { schema: opts.schema } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(schema !== undefined ? { schema } : {}),
     });
     uriRef.current = uri;
-    // Resync path: broker asks for snapshot; answer from current ref.
-    const off = client.onNotification("a2g.state.snapshot", (p) => {
-      const params = p as { uri?: string };
-      if (params?.uri === uri) {
-        const snap = client.states.snapshotOf(uri);
-        if (snap) void client.invoke("a2g.state.snapshot", snap).catch(() => undefined);
-      }
-    });
+    // No `a2g.state.snapshot` notification listener: broker→app resync is a
+    // JSON-RPC REQUEST handled in `A2GClient.routeRequest`, not a broadcast.
+    // The old notification+invoke round-trip is removed (it double-answered
+    // and invoked a non-existent broker method).
     return () => {
-      off();
       if (uriRef.current) {
         client.states.flush(uriRef.current, (d) => client.notify("a2g.state.delta", d));
         client.capabilities.unregisterState(name);
@@ -48,17 +77,23 @@ export function useA2GState<T>(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, name]);
 
+  // Keep the registered snapshot in sync. Spec form tracks the parent's live
+  // value; legacy form tracks owned useState.
+  const synced = isSpec ? externalValue : value;
+  const syncedRef = useRef(synced);
+  syncedRef.current = synced;
   useEffect(() => {
     const uri = uriRef.current;
     if (!uri) return;
     const origin = originRef.current;
     originRef.current = "human";
-    client.states.setState(uri, value, {
+    client.states.setState(uri, syncedRef.current as T, {
       origin,
-      ...(opts?.debounceMs !== undefined ? { debounceMs: opts.debounceMs } : {}),
+      ...(debounceMs !== undefined ? { debounceMs } : {}),
       emit: (d) => client.notify("a2g.state.delta", d),
     });
-  }, [client, value, opts?.debounceMs]);
+  }, [client, synced, debounceMs]);
 
+  if (isSpec) return undefined;
   return [value, setWrapped];
 }

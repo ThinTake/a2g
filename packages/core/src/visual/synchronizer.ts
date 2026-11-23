@@ -88,7 +88,12 @@ export async function executeWithVisual<T>(opts: VisualExecOpts<T>): Promise<Vis
   if (mode === "confirm") {
     const c = confirm(opts.target ?? null, opts.reason ?? "Agent action needs approval");
     const ok = await c.promise;
-    if (!ok) throw a2gError(-32002, "UserRejectedAction");
+    if (!ok) {
+      throw a2gError(
+        c.timedOut ? -32003 : -32002,
+        c.timedOut ? "ConfirmationTimeout" : "UserRejectedAction",
+      );
+    }
     return telegraphTail(opts, mode, surface, { highlight, reasonPill: pill, undoToast: toast });
   }
 
@@ -114,6 +119,14 @@ async function telegraphTail<T>(
   },
 ): Promise<VisualExecResult<T>> {
   const target = opts.target ?? null;
+  // Arm takeover BEFORE scroll settlement (§8.2 step 4 / §8.3): human input
+  // during scrollIntoView + 150ms settle must preempt, not slip through.
+  const controller = new AbortController();
+  let preempted = false;
+  const armed = armTakeover(target, () => {
+    preempted = true;
+    controller.abort();
+  });
   if (target && visibilityOf(target) < 0.8) {
     try {
       target.scrollIntoView({ behavior: "smooth", block: "center" } as ScrollIntoViewOptions);
@@ -122,15 +135,9 @@ async function telegraphTail<T>(
       /* jsdom / headless: ignore */
     }
   }
-  // Pre-execution cue + takeover window.
+  // Pre-execution cue + highlight window (still armed).
   const h = ui.highlight(target);
   const p = opts.reason ? ui.reasonPill(target, opts.reason) : null;
-  const controller = new AbortController();
-  let preempted = false;
-  const armed = armTakeover(target, () => {
-    preempted = true;
-    controller.abort();
-  });
   await sleep(opts.telegraphMs ?? 250);
   armed.disarm();
   if (preempted || controller.signal.aborted) {

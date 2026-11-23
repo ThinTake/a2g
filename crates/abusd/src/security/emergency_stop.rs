@@ -130,6 +130,11 @@ pub fn spawn_hotkey_listener(broker: Arc<Broker>) -> Option<std::thread::JoinHan
             hotkey::{Code, HotKey, Modifiers},
             GlobalHotKeyEvent, GlobalHotKeyManager,
         };
+        // `global-hotkey` owns the OS message pump on its own internal thread
+        // (Win32 hidden window + GetMessageW loop); this thread only needs to
+        // keep the manager alive and drain the crossbeam receiver. Blocking on
+        // `receiver().iter()` here is the crate's documented pattern and does
+        // NOT starve the pump.
         let manager = match GlobalHotKeyManager::new() {
             Ok(m) => m,
             Err(e) => {

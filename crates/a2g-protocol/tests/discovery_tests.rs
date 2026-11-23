@@ -84,8 +84,9 @@ fn apps_inspect_params_and_result_round_trip() {
 
 #[test]
 fn window_workspace_params_round_trip() {
-    let snap: WindowSnapParams =
-        serde_json::from_value(json!({"instance": "a2g://a/b", "zone": "left-half"})).unwrap();
+    let mut legacy = json!({"instance": "a2g://a/b", "zone": "left-half"});
+    normalize_compat_keys(&mut legacy);
+    let snap: WindowSnapParams = serde_json::from_value(legacy).unwrap();
     assert_eq!(snap.zone, "left-half");
     assert_eq!(snap.target_instance, "a2g://a/b");
     assert_eq!(snap.gap_px, 8.0);
@@ -99,9 +100,9 @@ fn window_workspace_params_round_trip() {
     .unwrap();
     assert_eq!(snap2.display_id.as_deref(), Some("display-primary"));
     assert!(!snap2.focus);
-    let tile: WorkspaceTileParams =
-        serde_json::from_value(json!({"preset": "main-and-stack", "instances": ["a2g://a/b"]}))
-            .unwrap();
+    let mut legacy_tile = json!({"preset": "main-and-stack", "instances": ["a2g://a/b"]});
+    normalize_compat_keys(&mut legacy_tile);
+    let tile: WorkspaceTileParams = serde_json::from_value(legacy_tile).unwrap();
     assert_eq!(tile.effective_layout(), "main-and-stack");
     assert_eq!(tile.normalized_slots().len(), 1);
     // New shape passes through.
@@ -111,8 +112,9 @@ fn window_workspace_params_round_trip() {
     }))
     .unwrap();
     assert_eq!(tile2.normalized_slots()[0].target_instance, "a2g://a/b");
-    let restore: WorkspaceRestoreParams =
-        serde_json::from_value(json!({"snapshot": "pre-agent-session"})).unwrap();
+    let mut legacy_restore = json!({"snapshot": "pre-agent-session"});
+    normalize_compat_keys(&mut legacy_restore);
+    let restore: WorkspaceRestoreParams = serde_json::from_value(legacy_restore).unwrap();
     assert_eq!(restore.snapshot_id, "pre-agent-session");
     let restore2: WorkspaceRestoreParams =
         serde_json::from_value(json!({"snapshotId": "pre-agent-session"})).unwrap();

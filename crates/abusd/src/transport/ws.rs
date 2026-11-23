@@ -227,7 +227,7 @@ async fn handle_socket(socket: WebSocket, broker: Arc<Broker>) {
     broker.senders.insert(conn_id.clone(), tx);
     broker
         .conn_trust
-        .insert(conn_id.clone(), "websocket".to_string());
+        .insert(conn_id.clone(), "unattested_ws".to_string());
     broker
         .last_seen
         .insert(conn_id.clone(), std::time::Instant::now());

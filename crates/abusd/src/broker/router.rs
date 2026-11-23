@@ -94,17 +94,45 @@ async fn handle_request(broker: Arc<Broker>, conn_id: String, req: RpcRequest) {
                     return;
                 }
             };
-            // Phase 1: trust manifest pid (kernel attestation hardens in Phase 4).
+            // Trust comes from the transport: IPC carries kernel peer
+            // credentials (`attested_local`), loopback WS carries token+Origin
+            // (`unattested_ws`). Verified pid trusts the manifest (kernel
+            // attestation hardens in Phase 4).
+            let trust = broker.trust_of(&conn_id);
             let verified_pid = parsed.manifest.pid;
             let canonical = A2gUri::canonical_instance_of(
                 &parsed.manifest.app_id,
                 &parsed.manifest.instance_id,
             );
+            // §11.1: an unattested WS client must not squat an appId that is
+            // already claimed by an attested_local executable.
+            if trust == "unattested_ws" {
+                let squat = broker.registry.iter().any(|e| {
+                    e.value().manifest.app_id == parsed.manifest.app_id
+                        && e.value().trust_tier == "attested_local"
+                });
+                if squat {
+                    reply(
+                        &broker,
+                        &conn_id,
+                        id,
+                        Err(RpcError::new(
+                            -32006,
+                            format!(
+                                "PermissionDenied: appId {} already claimed by attested_local",
+                                parsed.manifest.app_id
+                            ),
+                        )),
+                    )
+                    .await;
+                    return;
+                }
+            }
             let app = ConnectedApp::new(
                 parsed.manifest.clone(),
                 conn_id.clone(),
                 verified_pid,
-                "attested_local".into(),
+                trust.clone(),
             );
             // Seed state cache from manifest.
             for s in &parsed.manifest.capabilities.states {
@@ -143,7 +171,7 @@ async fn handle_request(broker: Arc<Broker>, conn_id: String, req: RpcRequest) {
             let result = SessionRegisterResult {
                 registered: true,
                 canonical_instance_uri: canonical,
-                trust_tier: "attested_local".into(),
+                trust_tier: trust,
                 verified_pid,
                 broker_version: "0.2.0".into(),
             };
@@ -836,7 +864,9 @@ async fn window_snap(broker: &Arc<Broker>, conn_id: &str, id: RpcId, params: ser
         reply(broker, conn_id, id, Err(RpcError::emergency_stop())).await;
         return;
     }
-    let parsed: Result<WindowSnapParams, _> = serde_json::from_value(params);
+    let mut compat = params;
+    a2g_protocol::normalize_compat_keys(&mut compat);
+    let parsed: Result<WindowSnapParams, _> = serde_json::from_value(compat);
     let parsed = match parsed {
         Ok(p) => p,
         Err(e) => {
@@ -925,7 +955,9 @@ async fn window_configure(
         reply(broker, conn_id, id, Err(RpcError::emergency_stop())).await;
         return;
     }
-    let parsed: Result<WindowConfigureParams, _> = serde_json::from_value(params);
+    let mut compat = params;
+    a2g_protocol::normalize_compat_keys(&mut compat);
+    let parsed: Result<WindowConfigureParams, _> = serde_json::from_value(compat);
     let parsed = match parsed {
         Ok(p) => p,
         Err(e) => {
@@ -1018,7 +1050,9 @@ async fn workspace_tile(broker: &Arc<Broker>, conn_id: &str, id: RpcId, params: 
         .await;
         return;
     }
-    let parsed: Result<WorkspaceTileParams, _> = serde_json::from_value(params);
+    let mut compat = params;
+    a2g_protocol::normalize_compat_keys(&mut compat);
+    let parsed: Result<WorkspaceTileParams, _> = serde_json::from_value(compat);
     let parsed = match parsed {
         Ok(p) => p,
         Err(e) => {
@@ -1095,7 +1129,9 @@ async fn workspace_restore(
         .await;
         return;
     }
-    let parsed: Result<WorkspaceRestoreParams, _> = serde_json::from_value(params);
+    let mut compat = params;
+    a2g_protocol::normalize_compat_keys(&mut compat);
+    let parsed: Result<WorkspaceRestoreParams, _> = serde_json::from_value(compat);
     let parsed = match parsed {
         Ok(p) => p,
         Err(e) => {
@@ -1150,7 +1186,7 @@ async fn workspace_restore(
 }
 
 /// Route `a2g.tool.invoke` (§5.3 + §8.3 + §11.2).
-async fn invoke(
+pub(crate) async fn invoke(
     broker: &Arc<Broker>,
     controller_conn: &str,
     original_id: RpcId,
@@ -1314,6 +1350,12 @@ async fn invoke(
     );
     drop(app);
     let line = serde_json::to_string(&fwd).unwrap();
+    // Fast-fail when the app has no live sender (tests, crashed GUI):
+    // don't park for 30s on a response that can never arrive.
+    if !broker.senders.contains_key(&app_conn) {
+        broker.pending_invokes.remove(&correlation);
+        return Err(RpcError::instance_disconnected(canonical.clone()));
+    }
     broker.send_to_conn(&app_conn, line).await;
     broker.audit_struct(crate::security::audit::AuditEvent {
         timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -1396,7 +1438,7 @@ async fn invoke(
 }
 
 /// Route `a2g.tool.undo` with strict LIFO (§5.4).
-async fn undo_call(
+pub(crate) async fn undo_call(
     broker: &Arc<Broker>,
     controller_conn: &str,
     original_id: RpcId,
@@ -1454,6 +1496,10 @@ async fn undo_call(
     );
     drop(app);
     let line = serde_json::to_string(&fwd).unwrap();
+    if !broker.senders.contains_key(&app_conn) {
+        broker.pending_invokes.remove(&correlation);
+        return Err(RpcError::instance_disconnected(canonical.clone()));
+    }
     broker.send_to_conn(&app_conn, line).await;
     let trust = broker.trust_of(controller_conn);
     let outcome = match tokio::time::timeout(Duration::from_secs(30), rx).await {
@@ -1577,14 +1623,13 @@ async fn dispatch_emit(broker: Arc<Broker>, emit: EventsEmitParams) {
                         b.sub_timer_active.insert(sub_id.clone(), false);
                         return;
                     }
+                    // Atomic take: a single get_mut so events arriving between
+                    // read and clear are not lost.
                     let events = b
                         .sub_buffers
-                        .get(&sub_id)
-                        .map(|v| v.clone())
+                        .get_mut(&sub_id)
+                        .map(|mut buf| std::mem::take(&mut *buf))
                         .unwrap_or_default();
-                    if let Some(mut buf) = b.sub_buffers.get_mut(&sub_id) {
-                        buf.clear();
-                    }
                     b.sub_timer_active.insert(sub_id.clone(), false);
                     if events.is_empty() {
                         return;
@@ -1616,14 +1661,11 @@ pub async fn flush_paused_events(broker: &Arc<Broker>) {
     for (sub_id, owner_conn) in subs {
         let events = broker
             .sub_buffers
-            .get(&sub_id)
-            .map(|v| v.clone())
+            .get_mut(&sub_id)
+            .map(|mut buf| std::mem::take(&mut *buf))
             .unwrap_or_default();
         if events.is_empty() {
             continue;
-        }
-        if let Some(mut buf) = broker.sub_buffers.get_mut(&sub_id) {
-            buf.clear();
         }
         broker.sub_timer_active.insert(sub_id.clone(), false);
         let dispatch = EventsDispatchParams {
@@ -1736,7 +1778,7 @@ pub async fn on_disconnect(broker: Arc<Broker>, conn_id: &str) {
             let _ = uri;
             let emit = EventsEmitParams {
                 topic: format!("{canonical}/events/session.disconnected"),
-                timestamp: 0,
+                timestamp: chrono::Utc::now().timestamp_millis(),
                 payload: serde_json::json!({"instance": canonical}),
             };
             dispatch_emit(broker.clone(), emit).await;

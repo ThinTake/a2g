@@ -237,4 +237,48 @@ describe("A2GClient", () => {
     await client.close();
     void vi;
   });
+
+  it("async_job returns accepted + streams a2g.tool.progress", async () => {
+    const { client, getWs } = makeClient();
+    await client.connect();
+    const ws = getWs();
+    if (!ws) throw new Error("no ws");
+    client.registerTool(
+      "render.export",
+      async (_args, { reportProgress }) => {
+        reportProgress?.({ jobId: "job-1", progress: 0.5, message: "half" });
+        return { status: "accepted", jobId: "job-1", completionTopic: "a2g://studio.j2v.editor/win-1/events/render.completed" };
+      },
+      { tier: "mutate", visualMode: "fast", executionMode: "async_job" },
+    );
+    ws.peer(
+      JSON.stringify({ jsonrpc: "2.0", id: "corr-async", method: "a2g.tool.invoke", params: { target: "a2g://studio.j2v.editor/win-1/tools/render.export", arguments: {} } }),
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    const lines = ws.sent.map((s) => JSON.parse(s) as { method?: string; params?: { requestId?: string; progress?: number }; result?: { status?: string; jobId?: string } });
+    const progress = lines.find((l) => l.method === "a2g.tool.progress");
+    expect(progress?.params?.requestId).toBe("corr-async");
+    expect(progress?.params?.progress).toBe(0.5);
+    const reply = lines.find((l) => l.result?.status === "accepted");
+    expect(reply?.result?.jobId).toBe("job-1");
+    await client.close();
+  });
+
+  it("telegraph invoke with undo shows 4000ms undo toast", async () => {
+    const { client, getWs } = makeClient();
+    await client.connect();
+    const ws = getWs();
+    if (!ws) throw new Error("no ws");
+    client.registerTool("timeline.seek", async () => ({ data: { at: 3 }, undo: async () => undefined }), { tier: "mutate", visualMode: "telegraph" });
+    ws.peer(
+      JSON.stringify({ jsonrpc: "2.0", id: "corr-undo", method: "a2g.tool.invoke", params: { target: "a2g://studio.j2v.editor/win-1/tools/timeline.seek", arguments: {} } }),
+    );
+    await new Promise((r) => setTimeout(r, 400));
+    const reply = ws.sent.map((s) => JSON.parse(s) as { id?: string; result?: { status?: string; undoAvailable?: boolean } }).find((l) => l.id === "corr-undo");
+    expect(reply?.result?.status).toBe("completed");
+    expect(reply?.result?.undoAvailable).toBe(true);
+    // Toast host mounted (shadow DOM holds the pill; host presence proves showUndoToast ran).
+    expect(document.getElementById("agentbus-visual-root")).not.toBeNull();
+    await client.close();
+  });
 });

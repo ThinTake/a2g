@@ -6,6 +6,7 @@ import { a2gError, type A2GError, type RpcId, type VisualMode } from "./protocol
 import { StateSync, type StateDelta } from "./state.js";
 import { UndoRegistry } from "./undo.js";
 import { executeWithVisual, type TierOpt } from "./visual/synchronizer.js";
+import { showUndoToast } from "./visual/overlay.js";
 
 export interface A2GClientOpts {
   url?: string | undefined;
@@ -23,7 +24,14 @@ export interface A2GClientOpts {
 }
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void; timer: ReturnType<typeof setTimeout> };
-type ToolHandler = (args: unknown, ctx: { signal: AbortSignal }) => Promise<unknown>;
+type ToolHandler = (
+  args: unknown,
+  ctx: {
+    signal: AbortSignal;
+    /** Stream `a2g.tool.progress` for long-running / async_job tools (§5.5). */
+    reportProgress?: ((p: { jobId?: string; progress: number; message?: string }) => void) | undefined;
+  },
+) => Promise<unknown>;
 type NotificationHandler = (params: unknown) => void;
 
 interface RegisteredTool {
@@ -278,8 +286,10 @@ export class A2GClient {
       description?: string;
       tier?: TierOpt;
       visualMode?: VisualMode;
+      executionMode?: string;
       undoable?: boolean;
       inputSchema?: Record<string, unknown>;
+      outputSchema?: Record<string, unknown>;
       target?: HTMLElement | null;
       makeUndo?: (args: unknown) => (() => void | Promise<void>) | undefined;
     },
@@ -291,9 +301,10 @@ export class A2GClient {
       description: opts?.description ?? name,
       tier,
       defaultVisualMode: visualMode,
-      executionMode: "sync",
+      executionMode: opts?.executionMode ?? "sync",
       undoable: opts?.undoable ?? false,
       inputSchema: opts?.inputSchema ?? { type: "object" },
+      ...(opts?.outputSchema !== undefined ? { outputSchema: opts.outputSchema } : {}),
     };
     this.tools.set(`${this.canonicalInstanceUri()}/tools/${name}`, {
       desc,
@@ -349,6 +360,75 @@ export class A2GClient {
     this.capabilities.registerEvent(desc);
     return (payload: unknown) =>
       this.notify("a2g.events.emit", { topic: desc.topic, timestamp: Date.now(), payload });
+  }
+
+  /** Emit a built-in window lifecycle event (§10.5). */
+  emitWindowFocus(focused: boolean): void {
+    this.notify("a2g.events.emit", {
+      topic: `${this.canonicalInstanceUri()}/events/window.focus_changed`,
+      timestamp: Date.now(),
+      payload: { focused, timestamp: Date.now() },
+    });
+  }
+
+  /** Emit `window.state_changed` (§10.5). */
+  emitWindowState(previousState: string, state: string): void {
+    this.notify("a2g.events.emit", {
+      topic: `${this.canonicalInstanceUri()}/events/window.state_changed`,
+      timestamp: Date.now(),
+      payload: { previousState, state },
+    });
+  }
+
+  /** Emit `window.bounds_changed` (§10.5, debounced 250ms by the caller). */
+  emitWindowBounds(bounds: unknown, displayId = "display-primary", snapZone: unknown = null): void {
+    this.notify("a2g.events.emit", {
+      topic: `${this.canonicalInstanceUri()}/events/window.bounds_changed`,
+      timestamp: Date.now(),
+      payload: { bounds, displayId, snapZone },
+    });
+  }
+
+  /**
+   * Auto-emit the three §10.5 window events in browsers (focus/blur,
+   * resize with 250ms debounce, visibilitychange). No-op headless.
+   * Returns an untrack function.
+   */
+  trackWindow(): () => void {
+    if (typeof globalThis.window === "undefined" || typeof globalThis.document === "undefined") {
+      return () => undefined;
+    }
+    const w = globalThis.window as Window & typeof globalThis;
+    const onFocus = (): void => this.emitWindowFocus(true);
+    const onBlur = (): void => this.emitWindowFocus(false);
+    let boundsTimer: ReturnType<typeof setTimeout> | undefined;
+    const onResize = (): void => {
+      if (boundsTimer) clearTimeout(boundsTimer);
+      boundsTimer = setTimeout(() => {
+        this.emitWindowBounds(
+          { x: w.screenX ?? 0, y: w.screenY ?? 0, width: w.innerWidth, height: w.innerHeight },
+          "display-primary",
+          null,
+        );
+      }, 250);
+    };
+    const onVis = (): void => {
+      const hidden = (globalThis.document as Document).hidden;
+      if (typeof hidden === "boolean") this.emitWindowFocus(!hidden);
+    };
+    w.addEventListener?.("focus", onFocus);
+    w.addEventListener?.("blur", onBlur);
+    w.addEventListener?.("resize", onResize);
+    (globalThis.document as Document).addEventListener?.("visibilitychange", onVis);
+    // Emit the initial state so controllers see focus without waiting.
+    this.emitWindowFocus(!(globalThis.document as Document).hidden);
+    return () => {
+      w.removeEventListener?.("focus", onFocus);
+      w.removeEventListener?.("blur", onBlur);
+      w.removeEventListener?.("resize", onResize);
+      (globalThis.document as Document).removeEventListener?.("visibilitychange", onVis);
+      if (boundsTimer) clearTimeout(boundsTimer);
+    };
   }
 
   private async route(text: string): Promise<void> {
@@ -408,9 +488,19 @@ export class A2GClient {
         this.cancels.set(callId, controller);
         const startedAt = Date.now();
         const execMode = p.executionContext?.visualMode ?? tool.visualMode;
+        // Progress streaming (§5.5): handlers call reportProgress to emit
+        // `a2g.tool.progress` with the broker correlation id.
+        const reportProgress = (prog: { jobId?: string; progress: number; message?: string }): void => {
+          this.notify("a2g.tool.progress", {
+            requestId: callId,
+            ...(prog.jobId !== undefined ? { jobId: prog.jobId } : {}),
+            progress: prog.progress,
+            ...(prog.message !== undefined ? { message: prog.message } : {}),
+          });
+        };
         this.insideToolHandler = true;
         try {
-          const { value } = await executeWithVisual({
+          const { value, effectiveVisualMode } = await executeWithVisual({
             target: tool.target,
             visualMode: execMode,
             surfacePolicy: p.executionContext?.surfacePolicy,
@@ -422,7 +512,9 @@ export class A2GClient {
               const onAbort = (): void => linked.abort();
               controller.signal.addEventListener("abort", onAbort, { once: true });
               signal.addEventListener("abort", onAbort, { once: true });
-              return Promise.resolve(tool.handler(p.arguments, { signal: linked.signal }) as Promise<unknown>);
+              return Promise.resolve(
+                tool.handler(p.arguments, { signal: linked.signal, reportProgress }) as Promise<unknown>,
+              );
             },
             undo: undefined,
           });
@@ -439,6 +531,17 @@ export class A2GClient {
             }
             return v ?? null;
           };
+          const acceptedOf = (
+            v: unknown,
+          ): { jobId: string; completionTopic?: string } | undefined => {
+            if (typeof v !== "object" || v === null) return undefined;
+            const o = v as { status?: unknown; jobId?: unknown; completionTopic?: unknown };
+            if (o.status !== "accepted" || typeof o.jobId !== "string") return undefined;
+            return {
+              jobId: o.jobId,
+              ...(typeof o.completionTopic === "string" ? { completionTopic: o.completionTopic } : {}),
+            };
+          };
           const undoFn = undoFromResult(value) ?? tool.makeUndo?.(p.arguments);
           let actionId: string | undefined;
           let undoAvailable = false;
@@ -447,6 +550,39 @@ export class A2GClient {
             const captured = undoFn;
             this.undo.push(actionId, captured);
             undoAvailable = true;
+            // §8.2 step 6: post-execution rollback affordance (4000ms). The
+            // synchronizer can't show it (opts.undo is unknown until the
+            // handler returns), so the client triggers the toast here.
+            if (effectiveVisualMode === "telegraph" || effectiveVisualMode === "confirm") {
+              const toolName = p.target.split("/").pop() ?? "target";
+              try {
+                showUndoToast(() => void captured(), 4000, `Agent updated ${toolName}`);
+              } catch {
+                /* headless: ignore */
+              }
+            }
+          }
+          const accepted = acceptedOf(value);
+          // Async jobs (§5.3): handler returned accepted+jobId; report it
+          // verbatim instead of forcing completed.
+          if (accepted ?? tool.desc.executionMode === "async_job") {
+            const jobId =
+              accepted?.jobId ?? `job-${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
+            const completionTopic =
+              accepted?.completionTopic ??
+              `${this.canonicalInstanceUri()}/events/job.completed`;
+            this.sendRaw({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                status: "accepted",
+                resolvedInstance: this.canonicalInstanceUri(),
+                ...(actionId ? { actionId } : {}),
+                jobId,
+                completionTopic,
+              },
+            });
+            return;
           }
           this.sendRaw({
             jsonrpc: "2.0",

@@ -30,7 +30,7 @@ pub struct Broker {
     pub senders: DashMap<String, mpsc::Sender<String>>,
     /// last-seen per connection (liveness)
     pub last_seen: DashMap<String, std::time::Instant>,
-    /// conn_id -> transport trust tag ("ipc" | "websocket" | "mcp-stdio" | "mcp-http")
+    /// conn_id -> transport trust tag ("attested_local" | "unattested_ws" | "mcp-stdio" | "mcp-http")
     pub conn_trust: DashMap<String, String>,
     /// full state URI -> entry
     pub states: DashMap<String, StateEntry>,
@@ -142,12 +142,12 @@ impl Broker {
         self.frozen.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Transport trust tag for a connection (defaults to `"ipc"`).
+    /// Transport trust tag for a connection (defaults to `"attested_local"`).
     pub fn trust_of(&self, conn_id: &str) -> String {
         self.conn_trust
             .get(conn_id)
             .map(|v| v.clone())
-            .unwrap_or_else(|| "ipc".to_string())
+            .unwrap_or_else(|| "attested_local".to_string())
     }
 
     /// Reload `policy.toml` from `path`: absent → default-open, corrupt → keep
