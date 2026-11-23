@@ -63,3 +63,34 @@ A high-level build order to track implementation progress from MVP to full v0.2.
 - [ ] Audit Log Viewer streaming directly from `~/.local/state/agentbus/audit.jsonl` with agent attribution filters
 - [ ] Visual Workspace Palette (monitor picker, semantic snap zone grid, and tiling preset triggers)
 - [ ] Headless verification harness (automated UI testing using Rune's virtual clock and layout/element tree dumps)
+
+## Phase 7: Multi-Language SDKs (Rust & Flutter)
+
+### Track A: Rust Native SDK (`crates/a2g-sdk`)
+- [ ] Core Rust client library connecting directly over local IPC (Unix Domain Socket / Windows Named Pipe) reusing `a2g-protocol`
+- [ ] Declarative builder and derive macros (`#[derive(A2gTool)]` / `a2g_state!`) for registering typed tools, states, and event emitters with zero boilerplate
+- [ ] State synchronization engine utilizing `json-patch` to compute and transmit RFC 6902 diffs on mutable structs
+- [ ] Trait-based Visual Synchronizer interface (`A2gVisualRenderer`) allowing native UI toolkits (egui, Iced, Slint, Rune) to hook highlight animations, reason banners, and confirmation prompts into their own render loops
+- [ ] Headless/daemon mode support for non-GUI background Rust processes that only expose semantic tools and events
+
+### Track B: Tauri Plugin (`crates/tauri-plugin-agentbus`)
+- [ ] Official Tauri v2 plugin wrapping `crates/a2g-sdk` with direct access to Tauri's `WebviewWindow` handles
+- [ ] Native-to-Webview bridge forwarding A2G tool invocations to webview DOM elements via `@agentbus/core`
+- [ ] Bidirectional IPC multiplexing allowing the Rust backend and the frontend webview to register capabilities under the same `a2g://` instance URI
+- [ ] Window adapter implementation routing `a2g.window.*` actions directly through Tauri's window positioning and lifecycle APIs
+
+### Track C: Flutter / Dart SDK (`packages/agentbus_flutter`)
+- [ ] Pure Dart protocol layer (`agentbus_client`) handling JSON-RPC 2.0 framing, reconnection, and WebSocket transport (`ws://127.0.0.1:4120/v1/a2g`) with session bearer token auth
+- [ ] Dart RFC 6902 JSON Patch differ for observable application state models
+- [ ] `AgentBusProvider` and widget bindings (`A2gToolWidget`, `useA2GTool` / `AgentBusController`) with automated lifecycle mounting and capability patching
+- [ ] Flutter Visual Synchronizer overlay:
+  - Global `OverlayEntry` rendering animated highlight borders around target widgets resolved via `GlobalKey`
+  - Automatic `Scrollable.ensureVisible` alignment for off-screen widgets
+  - Floating reason banner, inline Approve/Reject dialogs for destructive actions, and undo `SnackBar` affordance
+  - Gesture absorption during the telegraph window for human-takeover detection
+- [ ] Native desktop IPC transport fallback for Flutter Desktop (Windows Named Pipes via `dart:ffi` / win32, Unix Domain Sockets on macOS/Linux)
+
+### Track D: Verification & Reference Apps
+- [ ] Minimal Tauri reference app demonstrating mixed Rust backend commands and web frontend visual highlights
+- [ ] Minimal Flutter Desktop reference app demonstrating `GlobalKey` target resolution, smooth scrolling, and reactive state diffing
+- [ ] End-to-end integration tests driving both apps via `abus call` and MCP
