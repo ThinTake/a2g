@@ -80,3 +80,9 @@ This almost always means the demo tab never finished `register` (the table only 
 3. **URL/port**: `VITE_A2G_URL` (or default `ws://127.0.0.1:4120/v1/a2g`) must match the `--ws-port` the daemon printed (`agentbus WS: ws://127.0.0.1:<port>/v1/a2g`).
 4. **IPC vs WS**: `abus apps ls` queries over IPC (Named Pipe `\\.\pipe\agentbus-<USERNAME>-v1`), while the demo connects over WS — same daemon serves both, so first confirm the daemon is the same one: `abus daemon status --json` should show the socket path, and the demo tab must still be open (closing the tab unregisters instantly).
 5. **Restart dev after updating**: the demo runs under `StrictMode` in dev; if you updated `@agentbus/react`, stop `vite dev` and start it again, then re-paste the token and check the badge flips to `ready` before running `apps ls`.
+
+## Connection counts in DevTools (what is normal)
+
+- `ws://localhost:5173/?token=…` — **Vite HMR**, not AgentBus. That `token=` is Vite's own hot-reload token. Normal in `vite dev`, gone in `vite preview`/production.
+- `ws://127.0.0.1:4120/v1/a2g` — the AgentBus socket. **Steady state is exactly 1** per open tab. During `StrictMode` remount you may briefly see 2 (old closing + new opening); the superseded one closes itself.
+- Seeing **2 persistent** `/v1/a2g` connections means either two tabs are open (each tab is its own client; same `instanceId` means the broker shows one app entry, last-writer-wins) or a pre-fix client leaked a ghost socket — update past the dial-generation fix and close the extra tab.

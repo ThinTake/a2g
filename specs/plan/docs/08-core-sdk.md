@@ -38,6 +38,9 @@ await client.close();
 - `confirm`: Approve/Reject popover; Reject/Esc/60s-timeout → `-32002`.
 - `step_by_step`: Next Step/Cancel popover → `-32002` on cancel.
 - Destructive always upgrades to `confirm`/`focus_and_raise` even if caller asked `fast`.
+- **One socket per client**: `connect()`/`close()` carry a dial-generation guard, so a
+  slow `onopen` that loses a StrictMode remount / close-then-connect race closes
+  itself (`-32005 superseded`) instead of lingering as a ghost connection.
 
 ## Test map (25)
 

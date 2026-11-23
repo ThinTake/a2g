@@ -42,6 +42,50 @@ function makeClient(token = "tok") {
 }
 
 describe("A2GClient", () => {
+  it("stale dial that opens after close is shut, only newest socket lives", async () => {
+    const sockets: Array<{ open: () => void; closed: boolean }> = [];
+    const client = new A2GClient({
+      token: "tok",
+      appId: "studio.j2v.editor",
+      instanceId: "win-1",
+      wsFactory: (() => {
+        let entry!: { open: () => void; closed: boolean };
+        const ws = {
+          readyState: 1,
+          sent: [] as string[],
+          onopen: null as null | ((e: unknown) => void),
+          onmessage: null as null | ((e: { data: string }) => void),
+          onerror: null as null | ((e: unknown) => void),
+          onclose: null as null | (() => void),
+          send(_s: string): void {},
+          close(): void {
+            entry.closed = true;
+          },
+          peer(_t: string): void {},
+        };
+        entry = {
+          closed: false,
+          open: () => ws.onopen?.({}),
+        };
+        sockets.push(entry);
+        return ws as unknown as WebSocket;
+      }) as never,
+    });
+    // First dial opens slowly: start connect, close before it opens, dial again.
+    const first = client.connect();
+    await client.close();
+    const second = client.connect();
+    // Late open of the superseded socket must close itself, not claim the client.
+    sockets[0]?.open();
+    await expect(first).rejects.toMatchObject({ code: -32005 });
+    sockets[1]?.open();
+    await second;
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sockets[0]?.closed).toBe(true);
+    expect(sockets[1]?.closed).toBe(false);
+    await client.close();
+  });
+
   it("connect sends subprotocols incl token", async () => {
     const { client, getWs } = makeClient("secret");
     await client.connect();

@@ -51,6 +51,9 @@ export class A2GClient {
   readonly undo = new UndoRegistry();
   private closed = false;
   private reconnectAttempt = 0;
+  /** Dial generation: stale dials (StrictMode remount, close-then-connect
+   * races) must never claim `this.ws` or trigger reconnects. */
+  private gen = 0;
   status: "connecting" | "ready" | "reconnecting" | "error" = "connecting";
   private statusListeners = new Set<(s: A2GClient["status"]) => void>();
 
@@ -97,10 +100,11 @@ export class A2GClient {
 
   async connect(): Promise<void> {
     this.closed = false;
-    await this.dial();
+    const g = ++this.gen;
+    await this.dial(g);
   }
 
-  private dial(): Promise<void> {
+  private dial(g: number): Promise<void> {
     return new Promise((resolve, reject) => {
       const factory =
         this.opts.wsFactory ??
@@ -112,9 +116,21 @@ export class A2GClient {
         reject(e);
         return;
       }
+      const stale = (): boolean => this.closed || g !== this.gen;
       const to = setTimeout(() => reject(a2gError(-32005, "WS connect timeout")), 10_000);
       ws.onopen = () => {
         clearTimeout(to);
+        if (stale()) {
+          // Lost the race (unmounted / superseded by a newer dial): never
+          // claim the socket, just close it so no ghost connection lingers.
+          try {
+            ws.close();
+          } catch {
+            /* ignore */
+          }
+          reject(a2gError(-32005, "WS connect superseded"));
+          return;
+        }
         this.ws = ws;
         this.reconnectAttempt = 0;
         this.setStatus("ready");
@@ -122,20 +138,28 @@ export class A2GClient {
       };
       ws.onerror = () => {
         clearTimeout(to);
+        if (stale()) {
+          reject(a2gError(-32005, "WS connect failed"));
+          return;
+        }
         if (!this.ws) reject(a2gError(-32005, "WS connect failed"));
         else this.scheduleReconnect();
       };
       ws.onclose = () => {
-        if (this.closed) return;
-        this.ws = null;
+        if (stale()) return;
+        if (this.ws === ws) this.ws = null;
         this.scheduleReconnect();
       };
-      ws.onmessage = (ev: MessageEvent) => void this.route(String((ev as MessageEvent).data));
+      ws.onmessage = (ev: MessageEvent) => {
+        if (stale()) return;
+        void this.route(String((ev as MessageEvent).data));
+      };
     });
   }
 
   private scheduleReconnect(): void {
     if (this.closed) return;
+    const g = this.gen;
     this.setStatus("reconnecting");
     this.reconnectAttempt += 1;
     if (this.reconnectAttempt > 10) {
@@ -144,8 +168,8 @@ export class A2GClient {
     }
     const backoff = Math.min(10_000, 500 * 2 ** (this.reconnectAttempt - 1)) + Math.random() * 200;
     setTimeout(() => {
-      if (this.closed) return;
-      this.dial().catch(() => this.scheduleReconnect());
+      if (this.closed || g !== this.gen) return;
+      this.dial(g).catch(() => this.scheduleReconnect());
     }, backoff);
   }
 
@@ -423,6 +447,7 @@ export class A2GClient {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.gen += 1; // invalidate in-flight dials so a late onopen can't claim ws
     this.capabilities.flushSync();
     try {
       (this.ws as WebSocket | null)?.close();
