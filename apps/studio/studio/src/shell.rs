@@ -1,0 +1,457 @@
+//! Studio shell: Rune `AppSpec` wiring, split-view composition, scenes.
+//!
+//! The worker thread (studio-core IPC) pushes `StudioMsg`; `poll` drains it.
+//! Views live in `views/` and render `UiState` through real Rune elements.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use rune::{col, row, text, AppSpec, Cx, El, TextEdit, Tx, Waker};
+use rune_kit::{Button, ButtonVariant, Kit, PaneState, SplitView, Toolbar};
+use tokio::sync::mpsc;
+
+use studio_core::framing::default_ipc_endpoint;
+use studio_core::ipc::{next_req_id, spawn_worker};
+use studio_core::messages::{ConnectionState, StudioCmd, StudioMsg};
+use studio_core::state::{MainView, PendingKind, StudioState};
+
+use crate::views::{explorer, runner, telemetry, workspace};
+
+static SOCKET_OVERRIDE: OnceLock<String> = OnceLock::new();
+
+/// Full UI state: broker projection + pane/window-local UI state.
+pub struct UiState {
+    pub core: StudioState,
+    pub sidebar: PaneState,
+    pub inspector: PaneState,
+    pub filter_edit: TextEdit,
+    pub reason_edit: TextEdit,
+    pub audit_edit: TextEdit,
+    pub snap_edit: TextEdit,
+    pub field_edits: HashMap<String, TextEdit>,
+    pub minimize_others: bool,
+    pub endpoint: String,
+    pub msg_rx: Option<mpsc::Receiver<StudioMsg>>,
+    pub cmd_tx: Option<mpsc::Sender<StudioCmd>>,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            core: StudioState::default(),
+            sidebar: PaneState::new(276.0).range(136.0, 640.0),
+            inspector: PaneState::new(320.0).range(200.0, 640.0),
+            filter_edit: TextEdit::new(""),
+            reason_edit: TextEdit::new(""),
+            audit_edit: TextEdit::new(""),
+            snap_edit: TextEdit::new("studio-snap"),
+            field_edits: HashMap::new(),
+            minimize_others: false,
+            endpoint: default_ipc_endpoint(),
+            msg_rx: None,
+            cmd_tx: None,
+        }
+    }
+}
+
+impl UiState {
+    /// Queue a command to the worker, tracking it as pending first.
+    pub fn issue(&mut self, cmd: StudioCmd) {
+        let kind = match &cmd {
+            StudioCmd::InvokeTool { target, .. } => {
+                let tool = self.core.selected_tool.clone().unwrap_or_default();
+                PendingKind::Invoke {
+                    target: target.clone(),
+                    tool_name: tool,
+                }
+            }
+            StudioCmd::UndoAction { .. } => PendingKind::Undo,
+            other => PendingKind::Generic(other.method().to_string()),
+        };
+        self.core.pending.insert(cmd.req_id().to_string(), kind);
+        if let Some(tx) = &self.cmd_tx {
+            if tx.try_send(cmd).is_err() {
+                self.core.status_note = "Worker queue full — retry.".into();
+            }
+        } else {
+            self.core.status_note = "Not connected — start the daemon first.".into();
+        }
+    }
+
+    pub fn select_tool(&mut self, tool_name: String) {
+        self.core.selected_tool = Some(tool_name);
+        self.core.main_view = MainView::Runner;
+        self.core.form_values.clear();
+        self.core.form_errors.clear();
+        self.core.last_error = None;
+        self.field_edits.clear();
+        // Prefill schema defaults.
+        if let Some(schema) = self.selected_tool_schema() {
+            for f in studio_core::schema_form::build_form(&schema) {
+                for leaf in leaf_defaults(&f) {
+                    self.core.form_values.insert(leaf.0, leaf.1);
+                }
+            }
+        }
+    }
+
+    pub fn selected_tool_schema(&self) -> Option<serde_json::Value> {
+        let app = self.core.selected_app.as_ref()?;
+        let entry = self.core.apps.get(app)?;
+        let name = self.core.selected_tool.as_ref()?;
+        entry
+            .tools
+            .iter()
+            .find(|t| &t.name == name)
+            .map(|t| t.input_schema.clone())
+    }
+}
+
+fn leaf_defaults(f: &studio_core::schema_form::FormField) -> Vec<(String, serde_json::Value)> {
+    match &f.kind {
+        studio_core::schema_form::FieldKind::Object { children } => {
+            children.iter().flat_map(leaf_defaults).collect()
+        }
+        _ => f
+            .default
+            .clone()
+            .map(|d| vec![(f.path.clone(), d)])
+            .unwrap_or_default(),
+    }
+}
+
+fn init() -> UiState {
+    UiState::default()
+}
+
+/// Background-thread bridge: socket worker + wakeups. Never touches UI state.
+fn setup(s: &mut UiState, waker: Waker) {
+    let endpoint = SOCKET_OVERRIDE
+        .get()
+        .cloned()
+        .or_else(socket_from_extra_args)
+        .unwrap_or_else(default_ipc_endpoint);
+    s.endpoint = endpoint.clone();
+    s.core.connection = ConnectionState::Connecting {
+        socket: endpoint.clone(),
+    };
+    let handle = spawn_worker(endpoint, waker);
+    s.msg_rx = Some(handle.msg_rx);
+    s.cmd_tx = Some(handle.cmd_tx);
+}
+
+/// Allocate a correlation id for a UI-issued command.
+pub fn issue_id() -> String {
+    next_req_id()
+}
+
+fn socket_from_extra_args() -> Option<String> {
+    let args = rune::extra_args();
+    let mut iter = args.iter();
+    while let Some(a) = iter.next() {
+        if a == "--socket" {
+            if let Some(v) = iter.next() {
+                return Some(v.clone());
+            }
+        } else if let Some(v) = a.strip_prefix("--socket=") {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+/// Drain worker messages; true when anything visible changed.
+fn poll(s: &mut UiState, _clock: f64, _tx: &mut Tx) -> bool {
+    let mut changed = false;
+    if let Some(rx) = s.msg_rx.as_mut() {
+        while let Ok(msg) = rx.try_recv() {
+            changed |= s.core.apply(msg);
+        }
+    }
+    changed
+}
+
+fn status_bar(s: &UiState, kit: &Kit) -> El {
+    let (conn, socket, version) = match &s.core.connection {
+        ConnectionState::Offline { socket, error } => (
+            format!(
+                "offline{}",
+                error
+                    .as_ref()
+                    .map(|e| format!(" ({e})"))
+                    .unwrap_or_default()
+            ),
+            socket.clone(),
+            "—".to_string(),
+        ),
+        ConnectionState::Connecting { socket } => ("connecting".into(), socket.clone(), "—".into()),
+        ConnectionState::Live {
+            socket,
+            broker_version,
+        } => ("live".into(), socket.clone(), broker_version.clone()),
+    };
+    let pending = s.core.pending.len();
+    let frozen = if s.core.frozen { " · FROZEN" } else { "" };
+    text(format!(
+        "{conn} · {socket} · broker {version} · pending {pending} · dropped {} · apps {}{frozen} · {}",
+        s.core.events_dropped,
+        s.core.apps.len(),
+        s.core.status_note,
+    ))
+    .key("status")
+    .font(kit.ty.small)
+    .color(kit.c.text_muted)
+}
+
+fn toolbar(s: &UiState, kit: &Kit) -> Toolbar {
+    let conn = match &s.core.connection {
+        ConnectionState::Live { .. } => "● live",
+        ConnectionState::Connecting { .. } => "● connecting",
+        ConnectionState::Offline { .. } => "○ offline",
+    };
+    let mut bar = Toolbar::new().title("AgentBus Studio").leading(
+        text(conn)
+            .key("conn")
+            .font(kit.ty.small)
+            .color(kit.c.text_muted),
+    );
+    bar = if s.core.frozen {
+        bar.trailing(
+            Button::new("Resume")
+                .variant(ButtonVariant::Contrast)
+                .on_press(|s: &mut UiState| {
+                    let id = issue_id();
+                    s.issue(StudioCmd::Resume { req_id: id });
+                })
+                .build(kit)
+                .key("action-resume"),
+        )
+    } else {
+        bar.trailing(
+            Button::new("Emergency Stop")
+                .variant(ButtonVariant::Danger)
+                .on_press(|s: &mut UiState| {
+                    let id = issue_id();
+                    s.issue(StudioCmd::EmergencyStop { req_id: id });
+                })
+                .build(kit)
+                .key("action-estop"),
+        )
+    };
+    let _ = s;
+    bar
+}
+
+fn banner(s: &UiState, kit: &Kit) -> Option<El> {
+    if !s.core.frozen {
+        return None;
+    }
+    Some(
+        row()
+            .key("frozen-banner")
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(
+                text("BROKER FROZEN — invokes, tiles and snaps fail closed (-32007)")
+                    .key("frozen-text")
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.danger.fg),
+            )
+            .child(
+                Button::new("Resume")
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(|s: &mut UiState| {
+                        let id = issue_id();
+                        s.issue(StudioCmd::Resume { req_id: id });
+                    })
+                    .build(kit)
+                    .key("action-resume-banner"),
+            ),
+    )
+}
+
+fn main_pane(s: &UiState, kit: &Kit) -> El {
+    match s.core.main_view {
+        MainView::Explorer => explorer::inspector_main(s, kit),
+        MainView::Runner => runner::runner_main(s, kit),
+        MainView::Telemetry => telemetry::telemetry_main(s, kit),
+        MainView::Audit => telemetry::audit_main(s, kit),
+        MainView::Workspace => workspace::workspace_main(s, kit),
+    }
+}
+
+fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
+    let kit = Kit::neutral(cx.system_dark());
+    let sidebar = explorer::app_sidebar(s, &kit);
+    let inspector = explorer::inspector_pane(s, &kit);
+    let split = SplitView::new(main_pane(s, &kit))
+        .sidebar(&s.sidebar, |s: &mut UiState| &mut s.sidebar, sidebar)
+        .inspector(&s.inspector, |s: &mut UiState| &mut s.inspector, inspector)
+        .toolbar(toolbar(s, &kit))
+        .titlebar_inset(cx.titlebar_inset())
+        .reduced_motion(cx.is_reduced_motion())
+        .build(&kit);
+    let mut root = col().key("studio").w_full().h_full().fill(kit.c.bg_deep);
+    if let Some(b) = banner(s, &kit) {
+        root = root.child(b);
+    }
+    root.child(split.grow(1.0).min_h(0.0))
+        .child(status_bar(s, &kit))
+}
+
+/// Named headless scenes (mirror `studio-core` registry for the GUI shell).
+pub type SceneFn = fn(&mut UiState);
+pub const SCENES: &[(&str, SceneFn)] = &[
+    ("offline", sc_offline),
+    ("hydrated-fixture", sc_populated),
+    ("explorer-populated", sc_populated),
+    ("explorer-empty", sc_offline),
+    ("inspector-tool", sc_inspector_tool),
+    ("runner-complex", sc_runner_complex),
+    ("runner-result", sc_runner_result),
+    ("runner-error", sc_runner_error),
+    ("telemetry-stream", sc_telemetry),
+    ("state-delta", sc_state_delta),
+    ("audit-filter", sc_audit),
+    ("estop-frozen", sc_frozen),
+    ("workspace-palette", sc_workspace),
+    ("tile-partial", sc_tile_partial),
+];
+
+fn apply_core_scene(s: &mut UiState, name: &str) {
+    if let Some(scene) = studio_core::scenes::registry()
+        .into_iter()
+        .find(|sc| sc.name == name)
+    {
+        s.core = (scene.build)();
+    }
+}
+
+fn sc_offline(s: &mut UiState) {
+    apply_core_scene(s, "offline");
+}
+fn sc_populated(s: &mut UiState) {
+    apply_core_scene(s, "explorer-populated");
+}
+fn sc_inspector_tool(s: &mut UiState) {
+    apply_core_scene(s, "inspector-tool");
+}
+fn sc_runner_complex(s: &mut UiState) {
+    apply_core_scene(s, "runner-complex");
+}
+fn sc_runner_result(s: &mut UiState) {
+    apply_core_scene(s, "runner-result");
+}
+fn sc_runner_error(s: &mut UiState) {
+    apply_core_scene(s, "runner-error");
+}
+fn sc_telemetry(s: &mut UiState) {
+    apply_core_scene(s, "telemetry-stream");
+}
+fn sc_state_delta(s: &mut UiState) {
+    apply_core_scene(s, "state-delta");
+}
+fn sc_audit(s: &mut UiState) {
+    apply_core_scene(s, "audit-filter");
+}
+fn sc_frozen(s: &mut UiState) {
+    apply_core_scene(s, "estop-frozen");
+}
+fn sc_workspace(s: &mut UiState) {
+    apply_core_scene(s, "workspace-palette");
+}
+fn sc_tile_partial(s: &mut UiState) {
+    apply_core_scene(s, "tile-partial");
+}
+
+/// Launch the GUI. Never call with a display-less session (use --snap/--tree).
+pub fn run_gui(socket: Option<String>) -> i32 {
+    if let Some(sock) = socket {
+        let _ = SOCKET_OVERRIDE.set(sock);
+    }
+    rune::run(AppSpec::<UiState> {
+        scenes: SCENES,
+        setup: Some(setup),
+        poll: Some(poll),
+        ..AppSpec::new("AgentBus Studio", (1280.0, 800.0), init, view)
+    });
+    0
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    fn harness(name: &str) -> Runtime<UiState> {
+        let (_, f) = SCENES.iter().find(|(n, _)| *n == name).unwrap();
+        let mut s = init();
+        f(&mut s);
+        let mut rt = Runtime::new(s, view, (1280.0, 800.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        rt
+    }
+
+    #[test]
+    fn shell_scenes_match_core_registry() {
+        let core = studio_core::scenes::scene_names();
+        let shell: Vec<&str> = SCENES.iter().map(|(n, _)| *n).collect();
+        assert_eq!(shell, core);
+    }
+
+    #[test]
+    fn every_scene_frames_and_keeps_its_root() {
+        for (name, _) in SCENES {
+            let rt = harness(name);
+            assert!(rt.find("studio").is_some(), "{name}: root missing");
+            assert!(rt.find("status").is_some(), "{name}: status bar missing");
+        }
+    }
+
+    #[test]
+    fn offline_registers_zero_state() {
+        let rt = harness("offline");
+        assert!(rt.find("apps-empty").is_some());
+        assert!(rt.find("action-refresh").is_some());
+    }
+
+    #[test]
+    fn populated_lists_apps_and_selects() {
+        let rt = harness("explorer-populated");
+        assert!(rt.find("a2g://alpha.app/win-1").is_some());
+        assert!(rt.find("a2g://beta.app/win-2").is_some());
+        assert!(rt.find("conn").is_some());
+    }
+
+    #[test]
+    fn frozen_mounts_banner_and_resume() {
+        let rt = harness("estop-frozen");
+        assert!(rt.find("frozen-banner").is_some());
+        assert!(rt.find("action-resume-banner").is_some());
+        assert!(rt.find("action-resume").is_some());
+    }
+
+    #[test]
+    fn runner_complex_mounts_execute() {
+        let rt = harness("runner-complex");
+        assert!(rt.find("action-execute").is_some());
+    }
+
+    #[test]
+    fn runner_result_mounts_undo() {
+        let rt = harness("runner-result");
+        assert!(rt.find("action-undo").is_some());
+    }
+
+    #[test]
+    fn telemetry_and_workspace_mount_their_grids() {
+        let rt = harness("telemetry-stream");
+        assert!(rt.find("telemetry").is_some());
+        let rt = harness("workspace-palette");
+        assert!(rt.find("snap-grid").is_some());
+        assert!(rt.find("tile-presets").is_some());
+    }
+}

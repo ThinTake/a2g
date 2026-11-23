@@ -1,0 +1,8 @@
+# Mirror of Rune's `.cargo/config.toml`: rustc's bundled rust-lld on MSVC
+# targets instead of link.exe (zero extra installs). Linux/macOS use their
+# toolchain defaults.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+
+[target.aarch64-pc-windows-msvc]
+linker = "rust-lld"

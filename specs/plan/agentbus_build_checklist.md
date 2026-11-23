@@ -51,18 +51,14 @@ A high-level build order to track implementation progress from MVP to full v0.2.
 
 ## Phase 6: Native Management Studio (`apps/studio` with Rune)
 
-- [ ] Isolated Cargo workspace setup for `apps/studio` pinned to Rune (`dev` branch) to prevent `[patch.crates-io]` collisions with the core daemon
-- [ ] Background IPC worker task bridging `a2g-protocol` messages over Unix socket / Named Pipe to Rune state channels
-- [ ] Desktop shell scaffolding using `rune-kit` (resizable split panes, sidebar navigation, top toolbar, bottom status bar)
-- [ ] Emergency Stop banner and global panic button with instant halt and resume controls
-- [ ] Live Connected Apps tree (PID, window title, capability badges, and real-time `@focused` indicator)
-- [ ] Dynamic JSON Schema form generator (recursive mapping for strings, number/slider bounds, boolean toggles, enum pickers, and nested objects/arrays)
-- [ ] Interactive Tool Runner (visual mode selector, reason input, execution latency badge, result inspector, and one-click Undo affordance)
-- [ ] Reactive State Inspector with real-time JSON tree updates and visual diff highlighting on RFC 6902 deltas
-- [ ] High-frequency Live Event Tailer (topic glob filtering, pause/resume feed, payload drawer, and JSON copy)
-- [ ] Audit Log Viewer streaming directly from `~/.local/state/agentbus/audit.jsonl` with agent attribution filters
-- [ ] Visual Workspace Palette (monitor picker, semantic snap zone grid, and tiling preset triggers)
-- [ ] Headless verification harness (automated UI testing using Rune's virtual clock and layout/element tree dumps)
+- [x] Isolated Cargo workspace (`apps/studio`, own lockfile) pinned to Rune `dev` rev `c4b009a3` with verbatim `vendor/*` patches (`[patch.crates-io]`, verified via `cargo tree -p winit`); `a2g-protocol` path dep, root lockfile/CI untouched
+- [x] Background IPC worker (own tokio runtime): NDJSON IPC, reconnect loop, request correlation + 15 s timeouts, hydration (`apps.list` → `inspect` each → `events.subscribe(*)` → displays/snapshots + audit tail seed), per-message `Waker` wakes, malformed lines skipped
+- [x] Desktop shell (`rune-kit` `SplitView`/`Sidebar`/`Toolbar`/`PaneState`, `Kit::neutral`): title bar, collapsible sidebar, resizable panes, toolbar e-stop, frozen banner, status bar (connection/socket/version/pending/drops)
+- [x] Live Connected Apps explorer + capability inspector (PID/title/`@focused`/badges; tools by tier + undo dot, states + revisions, events + debounce)
+- [x] Dynamic JSON-Schema form engine (text/number+stepper/integer/switch/enum/section/list/raw-JSON fallback) with local validation + `assemble_arguments`; execution bar (reason/visualMode/surfacePolicy + destructive escalation); result drawer (latency/payload/state deltas) + one-click Undo; `-32006…-32010` plain-language errors
+- [x] Live telemetry (event tail with glob filter/pause/clear, 2000-ring + drop count), reactive state inspector (snapshot tree + flashed delta paths + resync note), audit viewer (rotation-aware file tail, agent filter, newest-first, Refresh)
+- [x] Visual workspace controller (display list, 10-zone snap grid → focused app, 3 tile presets + snapshot name + minimize-others, per-snapshot Restore with partial-failure rows) + persistent e-stop banner with Resume
+- [x] Headless verification: 14 scenes, `--list-scenes`/`--snap` (deterministic PNG)/`--tree` CLIs, Rune `Runtime` smoke tests per scene, form-matrix contract tests; operator doc `17-studio.md` + testing-guide §7
 
 ## Phase 7: Multi-Language SDKs (Rust & Flutter)
 

@@ -1,0 +1,24 @@
+[package]
+name = "studio-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AgentBus Studio core: IPC framing, store, schema forms, scenes — no GPU dependency."
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+directories = { workspace = true }
+anyhow = { workspace = true }
+a2g-protocol = { workspace = true }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+await_holding_lock = "deny"
+dbg_macro = "deny"
+todo = "warn"
+expect_used = "warn"
+unwrap_used = "warn"

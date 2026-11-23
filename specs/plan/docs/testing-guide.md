@@ -1,6 +1,7 @@
-# Testing guide — Phases 1–5
+# Testing guide — Phases 1–6
 
 Run everything from the repo root (`C:\Users\hardik\orca\projects\A2G`) in PowerShell.
+Studio has its own workspace: run its gates from `apps/studio` (§7).
 
 ## 0. One-time setup
 
@@ -177,7 +178,36 @@ registration dies with the connection, so hold it open), then:
 .\target\debug\abus.exe audit tail --limit 6   # window.snap/tile/restore records
 ```
 
-## 7. After changing `a2g-protocol`
+## 7. Studio (`apps/studio` — isolated workspace, run from `apps/studio`)
+
+```powershell
+cd apps/studio
+cargo test
+# expected: 0 failed
+#  studio-core: 24 (framing/classify, payload names, schema build/validate/
+#    assemble/escalate, store apply incl. deltas/flash/ring-drops, audit tail
+#    + rotation, headless tree, scene registry sanity)
+#  studio shell: 8 headless Rune Runtime (every scene frames; offline/populated/
+#    frozen/runner/telemetry/workspace keys present; shell scenes == core registry)
+#  form_matrix: 4 (schema class → control kind contract)
+
+cargo fmt --check --all
+cargo clippy --all-targets -- -D warnings
+
+.\target\debug\studio.exe --list-scenes
+.\target\debug\studio.exe --snap out.png --scene offline   # byte-deterministic PNG
+.\target\debug\studio.exe --tree --scene runner-result     # element-tree JSON
+```
+
+Live (from the repo root): start `abusd`, then `studio --once` must print
+the same rows as `abus apps ls` (verified: probe app row identical,
+PID/focus/counts); `studio --socket <endpoint>` opens the GUI (needs a
+display). If the daemon is down, `--once` errors cleanly and the GUI shows
+the offline card + Retry — never a hang. Runbook: `specs/plan/docs/17-studio.md`.
+Root gates never enter `apps/studio` (separate workspace + lockfile), and
+Studio gates never touch the root lockfile.
+
+## 8. After changing `a2g-protocol`
 
 1. `cargo run -p a2g-protocol --bin generate-artifacts`
 2. `cargo test --workspace` (protocol + broker + drift-sensitive tests)
