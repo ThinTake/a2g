@@ -16,9 +16,13 @@ struct Args {
     /// Custom IPC socket path (Unix) — on Windows treated as the pipe name.
     #[arg(long)]
     socket_path: Option<String>,
-    /// Loopback WebSocket port (parsed for spec compat; listener lands in Phase 4).
+    /// Loopback WebSocket port (127.0.0.1:<port>/v1/a2g; 0 = ephemeral). Env AGENTBUS_WS_PORT wins when set.
     #[arg(long, default_value_t = 4120)]
     ws_port: u16,
+    /// Dev override for the session bearer token (hex). When set, it is used
+    /// as-is and a warning is logged; otherwise the token file is reused/created.
+    #[arg(long)]
+    ws_token: Option<String>,
     /// Also expose `abusd mcp` subcommand form (same embedded bridge in Phase 1).
     #[command(subcommand)]
     command: Option<Command>,
@@ -47,12 +51,28 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    if args.ws_port != 4120 {
-        tracing::warn!(
-            "--ws-port {} parsed but loopback WS listener defers to Phase 4",
-            args.ws_port
-        );
+    // Env override for CI/tests: AGENTBUS_WS_PORT wins over the CLI default.
+    let mut ws_port = args.ws_port;
+    if let Ok(env_port) = std::env::var("AGENTBUS_WS_PORT") {
+        if let Ok(p) = env_port.trim().parse::<u16>() {
+            ws_port = p;
+        }
     }
+    let ws_token_override = args.ws_token.clone();
+    if ws_token_override.is_some() {
+        tracing::warn!("--ws-token override in use (dev only; never ship a fixed token)");
+    }
+    let (ws_token, token_path) = abusd::transport::ws::ensure_token(ws_token_override)?;
+    eprintln!(
+        "agentbus session token: {} (port {ws_port})",
+        token_path.display()
+    );
+
+    let ws_broker = broker.clone();
+    let ws_token_clone = ws_token.clone();
+    let bound_port = abusd::transport::ws::serve_ws(ws_broker, ws_port, ws_token_clone).await?;
+    eprintln!("agentbus WS: ws://127.0.0.1:{bound_port}/v1/a2g");
+    let _ = bound_port;
 
     let endpoint = args
         .socket_path

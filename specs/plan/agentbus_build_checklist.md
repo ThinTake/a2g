@@ -21,13 +21,13 @@ A high-level build order to track implementation progress from MVP to full v0.2.
 - [x] Tail live events and state updates across apps
 
 ## Phase 3: Client SDK & Visual Synchronizer
-- [ ] Core client SDK for connecting apps to the broker
-- [ ] Automatic capability mount/unmount patching and state syncing
-- [ ] Visual Synchronizer (smooth scroll, highlight ring, reason pill, inline undo)
-- [ ] Inline human confirmation and step-by-step approval overlays
-- [ ] Human-takeover preemption during visual telegraphing
-- [ ] React SDK hooks wrapper
-- [ ] Minimal reference test app to validate end-to-end control
+- [x] Core client SDK for connecting apps to the broker
+- [x] Automatic capability mount/unmount patching and state syncing
+- [x] Visual Synchronizer (smooth scroll, highlight ring, reason pill, inline undo)
+- [x] Inline human confirmation and step-by-step approval overlays
+- [x] Human-takeover preemption during visual telegraphing
+- [x] React SDK hooks wrapper
+- [x] Minimal reference test app to validate end-to-end control
 
 ## Phase 4: Events, Concurrency & Security Hardening
 - [ ] Bidirectional event pub/sub with pattern matching and debouncing

@@ -1,0 +1,124 @@
+import { describe, expect, it, vi } from "vitest";
+import { A2GClient } from "./client.js";
+
+// Minimal fake WebSocket: records sends, lets tests drive messages.
+class FakeWS {
+  static OPEN = 1;
+  readyState = 1;
+  sent: string[] = [];
+  onopen: ((e: unknown) => void) | null = null;
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onerror: ((e: unknown) => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor(
+    public url: string,
+    public protocols: string[],
+  ) {
+    setTimeout(() => this.onopen?.({}), 0);
+  }
+  send(s: string): void {
+    this.sent.push(s);
+  }
+  close(): void {
+    this.onclose?.();
+  }
+  peer(text: string): void {
+    this.onmessage?.({ data: text });
+  }
+}
+
+function makeClient(token = "tok") {
+  let ws: FakeWS | null = null;
+  const client = new A2GClient({
+    token,
+    appId: "studio.j2v.editor",
+    instanceId: "win-1",
+    wsFactory: ((url: string, protocols: string[]) => {
+      ws = new FakeWS(url, protocols);
+      return ws as unknown as WebSocket;
+    }) as never,
+  });
+  return { client, getWs: () => ws as unknown as FakeWS | null };
+}
+
+describe("A2GClient", () => {
+  it("connect sends subprotocols incl token", async () => {
+    const { client, getWs } = makeClient("secret");
+    await client.connect();
+    expect(getWs()?.protocols).toContain("a2g.v1");
+    expect(getWs()?.protocols).toContain("token.secret");
+    await client.close();
+  });
+
+  it("register + invoke round-trip", async () => {
+    const { client, getWs } = makeClient();
+    await client.connect();
+    const regP = client.register();
+    const ws = getWs();
+    if (!ws) throw new Error("no ws");
+    const regLine = ws.sent[ws.sent.length - 1] ?? "";
+    const regMsg = JSON.parse(regLine) as { id: string };
+    ws.peer(JSON.stringify({ jsonrpc: "2.0", id: regMsg.id, result: { registered: true } }));
+    await regP;
+
+    const callP = client.invoke("a2g.session.ping", {});
+    const line = ws.sent[ws.sent.length - 1] ?? "";
+    const msg = JSON.parse(line) as { id: string };
+    ws.peer(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { ok: true } }));
+    await expect(callP).resolves.toEqual({ ok: true });
+    await client.close();
+  });
+
+  it("answers broker ping", async () => {
+    const { client, getWs } = makeClient();
+    await client.connect();
+    const ws = getWs();
+    if (!ws) throw new Error("no ws");
+    ws.peer(JSON.stringify({ jsonrpc: "2.0", id: "ping-1", method: "a2g.session.ping" }));
+    await new Promise((r) => setTimeout(r, 10));
+    const last = ws.sent[ws.sent.length - 1] ?? "";
+    expect(JSON.parse(last)).toMatchObject({ id: "ping-1", result: { ok: true } });
+    await client.close();
+  });
+
+  it("unknown method -> -32601", async () => {
+    const { client, getWs } = makeClient();
+    await client.connect();
+    const ws = getWs();
+    if (!ws) throw new Error("no ws");
+    ws.peer(JSON.stringify({ jsonrpc: "2.0", id: "u1", method: "nope.method" }));
+    await new Promise((r) => setTimeout(r, 10));
+    const last = JSON.parse(ws.sent[ws.sent.length - 1] ?? "{}") as { error: { code: number } };
+    expect(last.error.code).toBe(-32601);
+    await client.close();
+  });
+
+  it("tool invoke routes to handler + cancel aborts", async () => {
+    const { client, getWs } = makeClient();
+    await client.connect();
+    const ws = getWs();
+    if (!ws) throw new Error("no ws");
+    const seen: string[] = [];
+    client.registerTool("timeline.seek", async (_args, { signal }) => {
+      await new Promise((_, rej) => {
+        if (signal.aborted) rej(Object.assign(new Error("aborted"), { code: -32010 }));
+        signal.addEventListener("abort", () => rej(Object.assign(new Error("aborted"), { code: -32010 })), { once: true });
+      });
+      seen.push("ran");
+      return { ok: true };
+    }, { tier: "mutate", visualMode: "fast" });
+    // Broker -> app invoke (use correlation id distinct from controller).
+    ws.peer(
+      JSON.stringify({ jsonrpc: "2.0", id: "corr-1", method: "a2g.tool.invoke", params: { target: "a2g://studio.j2v.editor/win-1/tools/timeline.seek", arguments: {} } }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    // Cancel in flight.
+    ws.peer(JSON.stringify({ jsonrpc: "2.0", method: "a2g.tool.cancel", params: { requestId: "corr-1" } }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seen).toEqual([]);
+    const last = JSON.parse(ws.sent[ws.sent.length - 1] ?? "{}") as { error: { code: number } };
+    expect([-32010, -32005]).toContain(last.error.code);
+    await client.close();
+    void vi;
+  });
+});

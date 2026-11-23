@@ -31,4 +31,7 @@ futures = "0.3"
 bytes = "1"
 comfy-table = "7"
 owo-colors = "4"
+axum = { version = "0.7", features = ["ws"] }
+rand = "0.8"
+hex = "0.4"
 a2g-protocol = { path = "crates/a2g-protocol", version = "0.2.0" }

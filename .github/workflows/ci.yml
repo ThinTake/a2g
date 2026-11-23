@@ -26,3 +26,24 @@ jobs:
         run: |
           cargo run -p a2g-protocol --bin generate-artifacts
           git diff --exit-code schemas/ packages/core/src/generated/
+
+  node:
+    name: node (pnpm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - name: install
+        run: pnpm install --frozen-lockfile
+      - name: typecheck
+        run: pnpm -r typecheck
+      - name: build
+        run: pnpm -r build
+      - name: test
+        run: pnpm -r test

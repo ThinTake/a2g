@@ -27,6 +27,9 @@ tracing-subscriber = { workspace = true }
 directories = { workspace = true }
 anyhow = { workspace = true }
 futures = { workspace = true }
+axum = { workspace = true }
+rand = { workspace = true }
+hex = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Pipes"] }
@@ -35,3 +38,6 @@ windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", 
 tokio = { workspace = true }
 serde_json = { workspace = true }
 bytes = { workspace = true }
+tokio-tungstenite = { version = "0.21", features = ["native-tls-crate"] }
+futures = { workspace = true }
+tempfile = "3"

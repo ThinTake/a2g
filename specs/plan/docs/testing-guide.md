@@ -1,4 +1,4 @@
-# Testing guide — Phase 1
+# Testing guide — Phases 1–3
 
 Run everything from the repo root (`C:\Users\hardik\orca\projects\A2G`) in PowerShell.
 
@@ -6,22 +6,28 @@ Run everything from the repo root (`C:\Users\hardik\orca\projects\A2G`) in Power
 
 ```powershell
 cargo --version   # need 1.75+ (tested on 1.99.1)
+node --version    # need 20+ (tested on 24.21.0)
+pnpm --version    # need 9+ (tested on 10.19.0)
+pnpm install
 ```
-
-No Node/pnpm needed yet — `packages/core/src/generated/` is written by the Rust
-codegen binary; the real `@agentbus/core` package lands in Phase 3.
 
 ## 1. Full suite (the gate)
 
 ```powershell
 cargo test --workspace
-# expected: 96 passed, 0 failed
+# expected: 104 passed, 0 failed
 #  a2g-protocol: 58 unit + 5 discovery + 5 schema + 4 uri
 #  abus: 5 unit + 1 cli_e2e (full register→ls→inspect→read→call→undo→tail→stubs→offline matrix)
 #  abusd lib: 9 (policy, undo, state_cache, events)
 #  discovery: 1 (apps.list/inspect matrix + deferred stubs)
 #  e2e_ipc: 1 (13-step full matrix, ~0.1 s)
 #  ipc_framing: 4, mcp_smoke: 3, real_ipc: 1 (named pipe on Windows)
+#  ws_auth: 8 (Origin/token matrix + register/apps.list over WS)
+
+pnpm -r typecheck
+pnpm -r build
+pnpm -r test
+# expected: core 25 vitest + react 5 RTL green, demo builds
 ```
 
 ## 2. Layer-by-layer (when something breaks, run the layer)

@@ -1,0 +1,26 @@
+{
+  "name": "timeline-demo",
+  "private": true,
+  "version": "0.3.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5173",
+    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "preview": "vite preview --port 5173",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "echo demo-no-unit-tests"
+  },
+  "dependencies": {
+    "@agentbus/core": "workspace:*",
+    "@agentbus/react": "workspace:*",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.3",
+    "typescript": "^5.4.5",
+    "vite": "^5.4.8"
+  }
+}

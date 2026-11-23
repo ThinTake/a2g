@@ -1,0 +1,436 @@
+// A2GClient: loopback WS JSON-RPC 2.0 router with reconnect + heartbeat.
+// Browser + Node (global WebSocket). Transport text frame per object (§3.3).
+
+import { CapabilityBatcher, type EventDesc, type StateDesc, type ToolDesc } from "./capabilities.js";
+import { a2gError, type A2GError, type RpcId, type VisualMode } from "./protocol.js";
+import { StateSync, type StateDelta } from "./state.js";
+import { UndoRegistry } from "./undo.js";
+import { executeWithVisual, type TierOpt } from "./visual/synchronizer.js";
+
+export interface A2GClientOpts {
+  url?: string | undefined;
+  token: string;
+  appId: string;
+  appName?: string | undefined;
+  appVersion?: string | undefined;
+  instanceId: string;
+  pid?: number | undefined;
+  windowTitle?: string | undefined;
+  focused?: boolean | undefined;
+  /** Inject a WebSocket factory (tests). Defaults to globalThis.WebSocket. */
+  wsFactory?: ((url: string, protocols: string[]) => WebSocket) | undefined;
+  telegraphMs?: number | undefined;
+}
+
+type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void; timer: ReturnType<typeof setTimeout> };
+type ToolHandler = (args: unknown, ctx: { signal: AbortSignal }) => Promise<unknown>;
+type NotificationHandler = (params: unknown) => void;
+
+interface RegisteredTool {
+  desc: ToolDesc;
+  handler: ToolHandler;
+  tier: TierOpt;
+  visualMode: VisualMode;
+  target: HTMLElement | null;
+  makeUndo?: ((args: unknown) => (() => void | Promise<void>) | undefined) | undefined;
+}
+
+const REQ_TIMEOUT_MS = 30_000;
+
+export class A2GClient {
+  readonly url: string;
+  private ws: WebSocket | null = null;
+  private readonly opts: Omit<A2GClientOpts, "url"> & { url: string };
+  private seq = 1;
+  private pending = new Map<string, Pending>();
+  private notifHandlers = new Map<string, Set<NotificationHandler>>();
+  private tools = new Map<string, RegisteredTool>();
+  private cancels = new Map<string, AbortController>();
+  readonly capabilities: CapabilityBatcher;
+  readonly states = new StateSync();
+  readonly undo = new UndoRegistry();
+  private closed = false;
+  private reconnectAttempt = 0;
+  status: "connecting" | "ready" | "reconnecting" | "error" = "connecting";
+  private statusListeners = new Set<(s: A2GClient["status"]) => void>();
+
+  constructor(opts: A2GClientOpts) {
+    const url = opts.url ?? "ws://127.0.0.1:4120/v1/a2g";
+    this.opts = { ...opts, url };
+    this.url = url;
+    this.capabilities = new CapabilityBatcher(
+      `a2g://${this.opts.appId}/${this.opts.instanceId}`,
+      (patch) => this.notify("a2g.capabilities.patch", patch),
+    );
+  }
+
+  onStatus(fn: (s: A2GClient["status"]) => void): () => void {
+    this.statusListeners.add(fn);
+    return () => void this.statusListeners.delete(fn);
+  }
+
+  private setStatus(s: A2GClient["status"]): void {
+    this.status = s;
+    for (const fn of this.statusListeners) fn(s);
+  }
+
+  canonicalInstanceUri(): string {
+    return `a2g://${this.opts.appId}/${this.opts.instanceId}`;
+  }
+
+  onNotification(method: string, fn: NotificationHandler): () => void {
+    let set = this.notifHandlers.get(method);
+    if (!set) {
+      set = new Set();
+      this.notifHandlers.set(method, set);
+    }
+    set.add(fn);
+    return () => void set.delete(fn);
+  }
+
+  private emitNotification(method: string, params: unknown): void {
+    for (const fn of this.notifHandlers.get(method) ?? []) fn(params);
+  }
+
+  async connect(): Promise<void> {
+    this.closed = false;
+    await this.dial();
+  }
+
+  private dial(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const factory =
+        this.opts.wsFactory ??
+        ((url: string, protocols: string[]): WebSocket => new (globalThis as unknown as { WebSocket: new (u: string, p: string[]) => WebSocket }).WebSocket(url, protocols));
+      let ws: WebSocket;
+      try {
+        ws = factory(this.url, ["a2g.v1", `token.${this.opts.token}`]);
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      const to = setTimeout(() => reject(a2gError(-32005, "WS connect timeout")), 10_000);
+      ws.onopen = () => {
+        clearTimeout(to);
+        this.ws = ws;
+        this.reconnectAttempt = 0;
+        this.setStatus("ready");
+        resolve();
+      };
+      ws.onerror = () => {
+        clearTimeout(to);
+        if (!this.ws) reject(a2gError(-32005, "WS connect failed"));
+        else this.scheduleReconnect();
+      };
+      ws.onclose = () => {
+        if (this.closed) return;
+        this.ws = null;
+        this.scheduleReconnect();
+      };
+      ws.onmessage = (ev: MessageEvent) => void this.route(String((ev as MessageEvent).data));
+    });
+  }
+
+  private scheduleReconnect(): void {
+    if (this.closed) return;
+    this.setStatus("reconnecting");
+    this.reconnectAttempt += 1;
+    if (this.reconnectAttempt > 10) {
+      this.setStatus("error");
+      return;
+    }
+    const backoff = Math.min(10_000, 500 * 2 ** (this.reconnectAttempt - 1)) + Math.random() * 200;
+    setTimeout(() => {
+      if (this.closed) return;
+      this.dial().catch(() => this.scheduleReconnect());
+    }, backoff);
+  }
+
+  async register(): Promise<unknown> {
+    const manifest = {
+      protocolVersion: "0.2.0",
+      appId: this.opts.appId,
+      appName: this.opts.appName ?? this.opts.appId,
+      ...(this.opts.appVersion ? { appVersion: this.opts.appVersion } : {}),
+      instanceId: this.opts.instanceId,
+      pid: this.opts.pid ?? 0,
+      windowTitle: this.opts.windowTitle ?? "",
+      focused: this.opts.focused ?? true,
+      capabilities: { tools: [], states: [], events: [] as unknown[] },
+    };
+    return this.invoke("a2g.session.register", { manifest });
+  }
+
+  invoke(method: string, params?: unknown): Promise<unknown> {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== 1) return Promise.reject(a2gError(-32005, "not connected"));
+    const id = `c-${this.seq++}`;
+    const line = JSON.stringify({ jsonrpc: "2.0", id, method, params: params ?? {} });
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(String(id));
+        reject(a2gError(-32005, `request ${String(id)} timed out`));
+      }, REQ_TIMEOUT_MS);
+      this.pending.set(String(id), { resolve, reject, timer });
+      ws.send(line);
+    });
+  }
+
+  notify(method: string, params?: unknown): void {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== 1) return;
+    ws.send(JSON.stringify({ jsonrpc: "2.0", method, params: params ?? {} }));
+  }
+
+  registerTool(
+    name: string,
+    handler: ToolHandler,
+    opts?: {
+      description?: string;
+      tier?: TierOpt;
+      visualMode?: VisualMode;
+      undoable?: boolean;
+      inputSchema?: Record<string, unknown>;
+      target?: HTMLElement | null;
+      makeUndo?: (args: unknown) => (() => void | Promise<void>) | undefined;
+    },
+  ): void {
+    const tier = opts?.tier ?? "mutate";
+    const visualMode = opts?.visualMode ?? (tier === "read" ? "fast" : tier === "destructive" ? "confirm" : "telegraph");
+    const desc: ToolDesc = {
+      name,
+      description: opts?.description ?? name,
+      tier,
+      defaultVisualMode: visualMode,
+      executionMode: "sync",
+      undoable: opts?.undoable ?? false,
+      inputSchema: opts?.inputSchema ?? { type: "object" },
+    };
+    this.tools.set(`${this.canonicalInstanceUri()}/tools/${name}`, {
+      desc,
+      handler,
+      tier,
+      visualMode,
+      target: opts?.target ?? null,
+      makeUndo: opts?.makeUndo,
+    });
+    this.capabilities.registerTool(desc);
+  }
+
+  unregisterTool(name: string): void {
+    this.tools.delete(`${this.canonicalInstanceUri()}/tools/${name}`);
+    this.capabilities.unregisterTool(name);
+  }
+
+  registerState(name: string, snapshot: unknown, opts?: { description?: string; schema?: Record<string, unknown>; revision?: number }): string {
+    const uri = `${this.canonicalInstanceUri()}/states/${name}`;
+    const desc: StateDesc = {
+      name,
+      uri,
+      description: opts?.description ?? name,
+      schema: opts?.schema ?? { type: "object" },
+      revision: opts?.revision ?? 1,
+      initialSnapshot: snapshot,
+    };
+    this.states.registerState(uri, snapshot, desc.revision);
+    this.capabilities.registerState(desc);
+    return uri;
+  }
+
+  setStateByName(name: string, next: unknown, stateOpts?: { origin?: "human" | "agent" | "system"; debounceMs?: number }): StateDelta | null {
+    const uri = `${this.canonicalInstanceUri()}/states/${name}`;
+    return this.states.setState(uri, next, {
+      ...stateOpts,
+      emit: (d) => this.notify("a2g.state.delta", d),
+    });
+  }
+
+  registerEvent(topic: string, opts?: { description?: string; payloadSchema?: Record<string, unknown> }): (payload: unknown) => void {
+    const desc: EventDesc = {
+      topic: `${this.canonicalInstanceUri()}/events/${topic}`,
+      description: opts?.description ?? topic,
+      payloadSchema: opts?.payloadSchema ?? { type: "object" },
+    };
+    this.capabilities.registerEvent(desc);
+    return (payload: unknown) =>
+      this.notify("a2g.events.emit", { topic: desc.topic, timestamp: Date.now(), payload });
+  }
+
+  private async route(text: string): Promise<void> {
+    let msg: { id?: RpcId; method?: string; params?: unknown; result?: unknown; error?: { code: number; message: string; data?: unknown } };
+    try {
+      msg = JSON.parse(text) as typeof msg;
+    } catch {
+      this.sendRaw({ jsonrpc: "2.0", id: 0, error: { code: -32700, message: "Parse error" } });
+      return;
+    }
+    if (msg.method && msg.id !== undefined) {
+      await this.routeRequest(msg.id, msg.method, msg.params);
+      return;
+    }
+    if (msg.method) {
+      this.routeNotification(msg.method, msg.params);
+      return;
+    }
+    if (msg.id !== undefined) {
+      const key = String(msg.id);
+      const p = this.pending.get(key);
+      if (!p) return;
+      this.pending.delete(key);
+      clearTimeout(p.timer);
+      if (msg.error) {
+        const e = a2gError(msg.error.code, msg.error.message, (msg.error as { data?: unknown }).data) as A2GError;
+        p.reject(e);
+      } else {
+        p.resolve(msg.result);
+      }
+    }
+  }
+
+  private sendRaw(v: unknown): void {
+    try {
+      this.ws?.send(JSON.stringify(v));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private async routeRequest(id: RpcId, method: string, params: unknown): Promise<void> {
+    try {
+      if (method === "a2g.session.ping") {
+        this.sendRaw({ jsonrpc: "2.0", id, result: { ok: true } });
+        return;
+      }
+      if (method === "a2g.tool.invoke") {
+        const p = params as { target: string; arguments: unknown; executionContext?: { visualMode?: VisualMode; surfacePolicy?: string; reason?: string } };
+        const tool = this.tools.get(p.target);
+        if (!tool) {
+          this.sendRaw({ jsonrpc: "2.0", id, error: { code: -32001, message: `ElementNotMounted: ${p.target}` } });
+          return;
+        }
+        const callId = String(id);
+        const controller = new AbortController();
+        this.cancels.set(callId, controller);
+        const startedAt = Date.now();
+        const execMode = p.executionContext?.visualMode ?? tool.visualMode;
+        try {
+          const { value } = await executeWithVisual({
+            target: tool.target,
+            visualMode: execMode,
+            surfacePolicy: p.executionContext?.surfacePolicy,
+            reason: p.executionContext?.reason,
+            tier: tool.tier,
+            telegraphMs: this.opts.telegraphMs,
+            handler: (signal) => {
+              const linked = new AbortController();
+              const onAbort = (): void => linked.abort();
+              controller.signal.addEventListener("abort", onAbort, { once: true });
+              signal.addEventListener("abort", onAbort, { once: true });
+              return Promise.resolve(tool.handler(p.arguments, { signal: linked.signal }) as Promise<unknown>);
+            },
+            undo: undefined,
+          });
+          const undoFromResult = (v: unknown): (() => void | Promise<void>) | undefined => {
+            if (typeof v === "object" && v !== null && "undo" in v) {
+              const u = (v as { undo?: unknown }).undo;
+              if (typeof u === "function") return u as () => void | Promise<void>;
+            }
+            return undefined;
+          };
+          const dataOf = (v: unknown): unknown => {
+            if (typeof v === "object" && v !== null && "data" in v && "undo" in v) {
+              return (v as { data?: unknown }).data ?? null;
+            }
+            return v ?? null;
+          };
+          const undoFn = undoFromResult(value) ?? tool.makeUndo?.(p.arguments);
+          let actionId: string | undefined;
+          let undoAvailable = false;
+          if (undoFn) {
+            actionId = `act-${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
+            const captured = undoFn;
+            this.undo.push(actionId, captured);
+            undoAvailable = true;
+          }
+          this.sendRaw({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              status: "completed",
+              resolvedInstance: this.canonicalInstanceUri(),
+              ...(actionId ? { actionId } : {}),
+              undoAvailable,
+              durationMs: Date.now() - startedAt,
+              data: dataOf(value),
+            },
+          });
+        } catch (e) {
+          const err = e as A2GError;
+          this.sendRaw({
+            jsonrpc: "2.0",
+            id,
+            error: { code: typeof err?.code === "number" ? err.code : -32005, message: err?.message ?? "invoke failed" },
+          });
+        } finally {
+          this.cancels.delete(callId);
+        }
+        return;
+      }
+      if (method === "a2g.tool.undo") {
+        const p = params as { actionId: string };
+        const ok = await this.undo.popAndUndo(p.actionId);
+        if (!ok) {
+          this.sendRaw({ jsonrpc: "2.0", id, error: { code: -32004, message: "UndoUnavailable" } });
+          return;
+        }
+        this.sendRaw({ jsonrpc: "2.0", id, result: { reverted: true, actionId: p.actionId } });
+        return;
+      }
+      if (method === "a2g.state.snapshot") {
+        const p = params as { uri: string };
+        const snap = this.states.snapshotOf(p.uri);
+        if (!snap) {
+          this.sendRaw({ jsonrpc: "2.0", id, error: { code: -32001, message: `unknown state ${p.uri}` } });
+          return;
+        }
+        this.sendRaw({ jsonrpc: "2.0", id, result: snap });
+        return;
+      }
+      this.sendRaw({ jsonrpc: "2.0", id, error: { code: -32601, message: `unknown method ${method}` } });
+    } catch (e) {
+      const err = e as Error;
+      this.sendRaw({ jsonrpc: "2.0", id, error: { code: -32005, message: err.message } });
+    }
+  }
+
+  private routeNotification(method: string, params: unknown): void {
+    if (method === "a2g.tool.cancel") {
+      const p = params as { requestId?: string };
+      if (p?.requestId && this.cancels.has(String(p.requestId))) {
+        this.cancels.get(String(p.requestId))?.abort();
+      }
+      return;
+    }
+    if (method === "a2g.state.snapshot") {
+      // Broker resync broadcast (defensive): ignore, per-request path handles it.
+      return;
+    }
+    this.emitNotification(method, params);
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    this.capabilities.flushSync();
+    try {
+      (this.ws as WebSocket | null)?.close();
+    } catch {
+      /* ignore */
+    }
+    this.ws = null;
+    for (const [, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(a2gError(-32005, "client closed"));
+    }
+    this.pending.clear();
+  }
+}

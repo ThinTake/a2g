@@ -5,6 +5,7 @@ use std::path::PathBuf;
 pub mod ipc_unix;
 #[cfg(windows)]
 pub mod ipc_win;
+pub mod ws;
 
 /// NDJSON framing cap: 16 MB per frame (§M1.2). Oversized frames disconnect.
 pub const MAX_LINE_LEN: usize = 16 * 1024 * 1024;
