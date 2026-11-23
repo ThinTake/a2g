@@ -981,9 +981,21 @@ pub async fn on_disconnect(broker: Arc<Broker>, conn_id: &str) {
         broker.sub_buffers.remove(&s);
         broker.sub_timer_active.remove(&s);
     }
-    // If this was an app connection, purge it.
+    // If this was an app connection, purge it — but ONLY when this socket
+    // still owns the registration. A newer socket may have re-registered the
+    // same canonical instance (WS reconnect); purging on the stale socket's
+    // disconnect would orphan the live owner: `apps ls` empty + `-32005` on
+    // invoke while `events.emit` keeps flowing.
     let instance = broker.conn_to_instance.remove(conn_id).map(|(_, v)| v);
     if let Some(canonical) = instance {
+        let owned = broker
+            .registry
+            .get(&canonical)
+            .map(|a| a.conn_id == conn_id)
+            .unwrap_or(false);
+        if !owned {
+            return;
+        }
         broker.registry.remove(&canonical);
         broker.undo_stacks.remove(&canonical);
         // Fail pending invokes targeting it.

@@ -79,7 +79,9 @@ This almost always means the demo tab never finished `register` (the table only 
 2. **Token path**: `abusd` stderr prints the exact file it generated, e.g. `agentbus session token: C:\Users\…\.config\agentbus\session.token`. Paste from *that* file (trim whitespace — the app trims automatically since Phase 3 fix). A token from a different `AGENTBUS_STATE_DIR` run will 401.
 3. **URL/port**: `VITE_A2G_URL` (or default `ws://127.0.0.1:4120/v1/a2g`) must match the `--ws-port` the daemon printed (`agentbus WS: ws://127.0.0.1:<port>/v1/a2g`).
 4. **IPC vs WS**: `abus apps ls` queries over IPC (Named Pipe `\\.\pipe\agentbus-<USERNAME>-v1`), while the demo connects over WS — same daemon serves both, so first confirm the daemon is the same one: `abus daemon status --json` should show the socket path, and the demo tab must still be open (closing the tab unregisters instantly).
-5. **Restart dev after updating**: the demo runs under `StrictMode` in dev; if you updated `@agentbus/react`, stop `vite dev` and start it again, then re-paste the token and check the badge flips to `ready` before running `apps ls`.
+5. **Restart dev after updating**: the demo runs under `StrictMode` in dev; if you updated `@agentbus/react`/`@agentbus/core`, stop `vite dev`, run `pnpm -r build` (dev serves `dist`, which is gitignored), start it again, then re-paste the token and check the badge flips to `ready` before running `apps ls`.
+
+If the badge is `ready`, events flow, but `apps ls` is still empty and `call` fails `-32005` for an instance that *did* register: the socket dropped and redialed without restoring the session (fixed: the client now re-registers plus re-publishes tools/states/events on every redial, and the broker only purges a registration when the owning socket disconnects). Refresh the tab once after updating.
 
 ## Connection counts in DevTools (what is normal)
 

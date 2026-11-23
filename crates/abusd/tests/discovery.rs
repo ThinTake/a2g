@@ -219,3 +219,82 @@ async fn discovery_list_inspect_and_deferred_stubs() {
     .await;
     assert_eq!(unk["error"]["code"], json!(-32601));
 }
+
+#[tokio::test]
+async fn stale_socket_disconnect_keeps_reregistered_owner() {
+    // Repro: two WS sockets for the same instance (reconnect ghost); the
+    // stale socket's disconnect must not purge the live owner's registration.
+    // Otherwise `apps ls` is empty + invoke fails -32005 while events.emit
+    // from the live socket keeps flowing.
+    use abusd::broker::router::on_disconnect;
+
+    let broker = Broker::with_options(None, Duration::from_secs(60), Duration::from_secs(60));
+    let (app_tx, mut app_rx) = mpsc::channel::<String>(64);
+    let (app2_tx, mut app2_rx) = mpsc::channel::<String>(64);
+    let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<String>(64);
+    broker.senders.insert("app".to_string(), app_tx);
+    broker.senders.insert("app2".to_string(), app2_tx);
+    broker.senders.insert("ctrl".to_string(), ctrl_tx);
+
+    let reg_line = serde_json::to_string(&RpcRequest::new(
+        "reg-01",
+        "a2g.session.register",
+        json!({"manifest": manifest()}),
+    ))
+    .unwrap();
+    handle_line(broker.clone(), "app".into(), reg_line.clone()).await;
+    // Drain app's register reply.
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let v = recv_value(&mut app_rx).await;
+            if v.get("id") == Some(&json!("reg-01")) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("first register reply");
+
+    // Same instance re-registers on a second socket (reconnect).
+    handle_line(broker.clone(), "app2".into(), reg_line).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let v = recv_value(&mut app2_rx).await;
+            if v.get("id") == Some(&json!("reg-01")) {
+                return v;
+            }
+        }
+    })
+    .await
+    .expect("second register reply");
+
+    // Stale first socket drops: owner (app2) must survive.
+    on_disconnect(broker.clone(), "app").await;
+    let list = request(
+        broker.clone(),
+        "ctrl",
+        "apps-stale",
+        "a2g.apps.list",
+        json!({}),
+        &mut ctrl_rx,
+    )
+    .await;
+    assert_eq!(list["result"]["apps"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        list["result"]["apps"][0]["instanceUri"],
+        json!("a2g://studio.j2v.editor/win-1")
+    );
+
+    // Owner drops: now it purges.
+    on_disconnect(broker.clone(), "app2").await;
+    let list2 = request(
+        broker.clone(),
+        "ctrl",
+        "apps-gone",
+        "a2g.apps.list",
+        json!({}),
+        &mut ctrl_rx,
+    )
+    .await;
+    assert_eq!(list2["result"]["apps"].as_array().unwrap().len(), 0);
+}

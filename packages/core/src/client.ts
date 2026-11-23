@@ -46,6 +46,12 @@ export class A2GClient {
   private notifHandlers = new Map<string, Set<NotificationHandler>>();
   private tools = new Map<string, RegisteredTool>();
   private cancels = new Map<string, AbortController>();
+  /** Topics registered via registerEvent (for reconnect resync). */
+  private eventDescs = new Map<string, EventDesc>();
+  /** State mount meta by full URI (for reconnect resync). */
+  private stateMeta = new Map<string, { name: string; description?: string | undefined; schema?: Record<string, unknown> | undefined }>();
+  /** True once register() has succeeded: later dials (reconnects) resync. */
+  private hasRegistered = false;
   readonly capabilities: CapabilityBatcher;
   readonly states = new StateSync();
   readonly undo = new UndoRegistry();
@@ -134,7 +140,10 @@ export class A2GClient {
         this.ws = ws;
         this.reconnectAttempt = 0;
         this.setStatus("ready");
-        resolve();
+        // A redial after a drop must restore the broker-side session (same
+        // instance, new conn) or emits flow while discovery is empty.
+        const resync = this.hasRegistered ? this.resyncSession().catch(() => undefined) : Promise.resolve();
+        void resync.then(() => resolve());
       };
       ws.onerror = () => {
         clearTimeout(to);
@@ -185,7 +194,43 @@ export class A2GClient {
       focused: this.opts.focused ?? true,
       capabilities: { tools: [], states: [], events: [] as unknown[] },
     };
-    return this.invoke("a2g.session.register", { manifest });
+    const result = await this.invoke("a2g.session.register", { manifest });
+    this.hasRegistered = true;
+    return result;
+  }
+
+  /**
+   * Re-establish broker-side session after a reconnect: re-register (same
+   * canonical instance, new conn) then re-publish the FULL current capability
+   * set + live state snapshots. Without this, a dropped socket that redials
+   * can emit events while `apps ls` is empty and invokes fail `-32005`.
+   */
+  private async resyncSession(): Promise<void> {
+    await this.register().catch(() => undefined);
+    const toolsAdded = [...this.tools.values()].map((t) => t.desc);
+    const statesAdded = this.states.listStates().map((s) => {
+      const meta = this.stateMeta.get(s.uri);
+      const name = meta?.name ?? s.uri.split("/states/").pop() ?? s.uri;
+      return {
+        name,
+        uri: s.uri,
+        description: meta?.description ?? name,
+        schema: meta?.schema ?? { type: "object" },
+        revision: s.revision,
+        initialSnapshot: s.snapshot,
+      };
+    });
+    const eventsAdded = [...this.eventDescs.values()];
+    if (toolsAdded.length === 0 && statesAdded.length === 0 && eventsAdded.length === 0) return;
+    this.notify("a2g.capabilities.patch", {
+      instanceUri: this.canonicalInstanceUri(),
+      toolsAdded,
+      toolsRemoved: [],
+      statesAdded,
+      statesRemoved: [],
+      eventsAdded,
+      eventsRemoved: [],
+    });
   }
 
   invoke(method: string, params?: unknown): Promise<unknown> {
@@ -259,6 +304,11 @@ export class A2GClient {
       revision: opts?.revision ?? 1,
       initialSnapshot: snapshot,
     };
+    this.stateMeta.set(uri, {
+      name,
+      ...(opts?.description !== undefined ? { description: opts.description } : {}),
+      ...(opts?.schema !== undefined ? { schema: opts.schema } : {}),
+    });
     this.states.registerState(uri, snapshot, desc.revision);
     this.capabilities.registerState(desc);
     return uri;
@@ -278,6 +328,7 @@ export class A2GClient {
       description: opts?.description ?? topic,
       payloadSchema: opts?.payloadSchema ?? { type: "object" },
     };
+    this.eventDescs.set(desc.topic, desc);
     this.capabilities.registerEvent(desc);
     return (payload: unknown) =>
       this.notify("a2g.events.emit", { topic: desc.topic, timestamp: Date.now(), payload });

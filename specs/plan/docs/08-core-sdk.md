@@ -2,13 +2,13 @@
 
 Source: `packages/core/src/`. Spec: §§3, 5–8, 11–12.
 
-Status: **implemented (Phase 3 M3.2+M3.3)**. `pnpm --filter @agentbus/core test` green (25 vitest), `typecheck` + `build` green.
+Status: **implemented (Phase 3 M3.2+M3.3)**. `pnpm --filter @agentbus/core test` green (27 vitest), `typecheck` + `build` green.
 
 ## What was built
 
 | Piece | File | Contents |
 |---|---|---|
-| Wire client | `client.ts` | `A2GClient`: WS connect (`a2g.v1`, `token.<hex>` subprotocols), `register`, `invoke`/`notify`, request map + 30s timeout, `ping` auto-reply, reconnect backoff, tool/cancel/snapshot routing, handler-returned `{data, undo}` + `makeUndo` fallback |
+| Wire client | `client.ts` | `A2GClient`: WS connect (`a2g.v1`, `token.<hex>` subprotocols), `register`, `invoke`/`notify`, request map + 30s timeout, `ping` auto-reply, reconnect backoff, dial-generation guard (stale `onopen` closes itself, no ghost sockets), tool/cancel/snapshot routing, handler-returned `{data, undo}` + `makeUndo` fallback, auto `resyncSession` on redial (re-register + full capability/state snapshot so discovery never stays empty while emits flow) |
 | Capability batching | `capabilities.ts` | `CapabilityBatcher`: queue + `queueMicrotask` flush → 1 `a2g.capabilities.patch` per tick; register+unregister coalesces to no-op |
 | RFC 6902 sync | `state.ts` | `StateSync`: `{revision, lastSnapshot}` per URI, `fast-json-patch.compare`, `debounceMs`, `flush`, `applySnapshot`; only runtime dep is `fast-json-patch` |
 | Undo | `undo.ts` | `UndoRegistry`: LIFO-50, strict top-only `popAndUndo(expectedId)` |

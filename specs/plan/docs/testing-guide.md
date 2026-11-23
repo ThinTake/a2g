@@ -15,11 +15,11 @@ pnpm install
 
 ```powershell
 cargo test --workspace
-# expected: 104 passed, 0 failed
+# expected: 105 passed, 0 failed
 #  a2g-protocol: 58 unit + 5 discovery + 5 schema + 4 uri
 #  abus: 5 unit + 1 cli_e2e (full register→ls→inspect→read→call→undo→tail→stubs→offline matrix)
 #  abusd lib: 9 (policy, undo, state_cache, events)
-#  discovery: 1 (apps.list/inspect matrix + deferred stubs)
+#  discovery: 2 (apps.list/inspect matrix + deferred stubs; stale-disconnect ownership)
 #  e2e_ipc: 1 (13-step full matrix, ~0.1 s)
 #  ipc_framing: 4, mcp_smoke: 3, real_ipc: 1 (named pipe on Windows)
 #  ws_auth: 8 (Origin/token matrix + register/apps.list over WS)
@@ -27,7 +27,7 @@ cargo test --workspace
 pnpm -r typecheck
 pnpm -r build
 pnpm -r test
-# expected: core 25 vitest + react 5 RTL green, demo builds
+# expected: core 27 vitest + react 6 RTL green, demo builds
 ```
 
 ## 2. Layer-by-layer (when something breaks, run the layer)

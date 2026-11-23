@@ -96,6 +96,16 @@ export class StateSync {
     return this.setState(uri, d.pending, { origin, emit });
   }
 
+  /** Live per-URI revision + snapshot (used for reconnect resync). */
+  listStates(): Array<{ uri: string; revision: number; snapshot: unknown }> {
+    const out: Array<{ uri: string; revision: number; snapshot: unknown }> = [];
+    for (const [uri, revision] of this.revisions) {
+      const snap = this.snapshots.get(uri);
+      if (snap !== undefined) out.push({ uri, revision, snapshot: clone(snap) });
+    }
+    return out;
+  }
+
   snapshotOf(uri: string): { uri: string; revision: number; snapshot: unknown } | null {
     const rev = this.revisions.get(uri);
     const snap = this.snapshots.get(uri);

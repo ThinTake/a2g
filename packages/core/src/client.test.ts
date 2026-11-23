@@ -94,6 +94,49 @@ describe("A2GClient", () => {
     await client.close();
   });
 
+  it("reconnect redials restore registration plus full capabilities", async () => {
+    const { client, getWs } = makeClient();
+    await client.connect();
+    let ws = getWs();
+    if (!ws) throw new Error("no ws");
+    // Initial explicit register (provider flow).
+    const regP = client.register();
+    const regLine = ws.sent[ws.sent.length - 1] ?? "";
+    const regMsg = JSON.parse(regLine) as { id: string; method: string };
+    expect(regMsg.method).toBe("a2g.session.register");
+    ws.peer(JSON.stringify({ jsonrpc: "2.0", id: regMsg.id, result: { registered: true } }));
+    await regP;
+
+    client.registerTool("timeline.seek", async () => ({ ok: true }), { tier: "mutate" });
+    client.registerState("timeline.state", { n: 1 });
+    client.registerEvent("render.completed");
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Drop and redial: the new dial must re-register and re-publish everything.
+    await client.close();
+    const second = client.connect();
+    await new Promise((r) => setTimeout(r, 10));
+    ws = getWs();
+    if (!ws) throw new Error("no ws2");
+    const regLine2 = ws.sent.find((s) => s.includes("a2g.session.register")) ?? "";
+    expect(regLine2).not.toBe("");
+    const regMsg2 = JSON.parse(regLine2) as { id: string };
+    const done = second;
+    ws.peer(JSON.stringify({ jsonrpc: "2.0", id: regMsg2.id, result: { registered: true } }));
+    await done;
+    const patchLine = ws.sent.find((s) => s.includes("a2g.capabilities.patch")) ?? "";
+    expect(patchLine).not.toBe("");
+    const patch = JSON.parse(patchLine) as {
+      method: string;
+      params: { toolsAdded: unknown[]; statesAdded: unknown[]; eventsAdded: unknown[] };
+    };
+    expect(patch.method).toBe("a2g.capabilities.patch");
+    expect(patch.params.toolsAdded).toHaveLength(1);
+    expect(patch.params.statesAdded).toHaveLength(1);
+    expect(patch.params.eventsAdded).toHaveLength(1);
+    await client.close();
+  });
+
   it("register + invoke round-trip", async () => {
     const { client, getWs } = makeClient();
     await client.connect();
