@@ -35,6 +35,9 @@ pub struct UiState {
     pub msg_rx: Option<mpsc::Receiver<StudioMsg>>,
     pub cmd_tx: Option<mpsc::Sender<StudioCmd>>,
     last_auto_inspect: HashMap<String, std::time::Instant>,
+    /// When each UI pending request was issued (belt-and-braces timeout;
+    /// the worker sweep covers its own map, this covers orphaned UI rows).
+    pending_since: HashMap<String, std::time::Instant>,
 }
 
 impl Default for UiState {
@@ -53,6 +56,7 @@ impl Default for UiState {
             msg_rx: None,
             cmd_tx: None,
             last_auto_inspect: HashMap::new(),
+            pending_since: HashMap::new(),
         }
     }
 }
@@ -60,6 +64,16 @@ impl Default for UiState {
 impl UiState {
     /// Queue a command to the worker, tracking it as pending first.
     pub fn issue(&mut self, cmd: StudioCmd) {
+        // Fire-and-forget by design: the worker answers locally and never
+        // routes a reply, so tracking it would leak one pending forever.
+        if matches!(cmd, StudioCmd::RefreshAudit { .. }) {
+            if let Some(tx) = &self.cmd_tx {
+                if tx.try_send(cmd).is_err() {
+                    self.core.status_note = "Worker queue full — retry.".into();
+                }
+            }
+            return;
+        }
         let kind = match &cmd {
             StudioCmd::InvokeTool { target, .. } => {
                 let tool = self.core.selected_tool.clone().unwrap_or_default();
@@ -72,6 +86,8 @@ impl UiState {
             other => PendingKind::Generic(other.method().to_string()),
         };
         self.core.pending.insert(cmd.req_id().to_string(), kind);
+        self.pending_since
+            .insert(cmd.req_id().to_string(), std::time::Instant::now());
         if let Some(tx) = &self.cmd_tx {
             if tx.try_send(cmd).is_err() {
                 self.core.status_note = "Worker queue full — retry.".into();
@@ -170,6 +186,28 @@ fn poll(s: &mut UiState, _clock: f64, _tx: &mut Tx) -> bool {
         while let Ok(msg) = rx.try_recv() {
             changed |= s.core.apply(msg);
         }
+    }
+    // Forget timestamps of resolved requests.
+    s.pending_since
+        .retain(|id, _| s.core.pending.contains_key(id));
+    // Belt-and-braces: fail requests the broker never answered (e.g. sent
+    // while the daemon was down, or orphaned by a dropped connection).
+    // The worker sweep covers its own map; this covers orphaned UI rows.
+    let stale: Vec<String> = s
+        .pending_since
+        .iter()
+        .filter(|(_, t)| t.elapsed() > std::time::Duration::from_secs(30))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in stale {
+        s.pending_since.remove(&id);
+        changed |= s.core.apply(StudioMsg::RequestFailed {
+            req_id: id,
+            failure: studio_core::messages::RpcFailure::new(
+                -32000,
+                "No reply from broker within 30s — daemon may be down; retry.",
+            ),
+        });
     }
     // Auto re-inspect: the broker sends capability patches to the app, not
     // to controllers, so a changed tool/state/event count is our signal.
@@ -485,6 +523,14 @@ mod tests {
         let core = studio_core::scenes::scene_names();
         let shell: Vec<&str> = SCENES.iter().map(|(n, _)| *n).collect();
         assert_eq!(shell, core);
+    }
+
+    #[test]
+    fn refresh_audit_is_fire_and_forget() {
+        let mut s = UiState::default();
+        s.issue(StudioCmd::RefreshAudit { req_id: "x".into() });
+        assert!(s.core.pending.is_empty());
+        assert!(s.pending_since.is_empty());
     }
 
     #[test]

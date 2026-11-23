@@ -97,9 +97,13 @@ controls disable; Resume restores.
   inspected), the shell re-issues `apps.inspect`, throttled to 10 s per
   instance. Manual **Refresh apps** forces an immediate list.
 - **Pending hygiene**: every success reply clears its request id, so the
-  status-bar `pending` count always returns to zero. A `pending` that never
-  clears plus `E-32000 Request timed out` means the broker never answered —
-  check the daemon is alive (offline banner shows the socket + Retry).
+  status-bar `pending` count always returns to zero. Fire-and-forget
+  internals (audit refresh) are never tracked; queued commands dropped
+  while offline fail fast instead of leaking; a disconnect fails orphaned
+  in-flights; a 30 s UI safety sweep catches anything else. A `pending`
+  that never clears plus `E-32000 Request timed out` means the broker never
+  answered — check the daemon is alive (offline banner shows the socket +
+  Retry).
 
 ## Icons
 

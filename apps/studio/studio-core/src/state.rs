@@ -204,6 +204,19 @@ impl StudioState {
     pub fn apply(&mut self, msg: StudioMsg) -> bool {
         match msg {
             StudioMsg::ConnectionChanged(c) => {
+                if matches!(c, ConnectionState::Offline { .. }) && !self.pending.is_empty() {
+                    // The worker dropped its correlation map with the
+                    // session: in-flight UI requests can never resolve.
+                    // Fail them now instead of leaking `pending` forever.
+                    let n = self.pending.len();
+                    self.pending.clear();
+                    self.last_error = Some(RpcFailure::new(
+                        -32000,
+                        "Connection lost — retry when live.",
+                    ));
+                    self.status_note =
+                        format!("Connection lost — {n} request(s) dropped; retry when live.");
+                }
                 if matches!(c, ConnectionState::Live { .. }) {
                     self.status_note.clear();
                 }
@@ -723,6 +736,26 @@ mod tests {
         assert_eq!(e.snapshot["a"], 2);
         assert_eq!(e.flashed_paths, vec!["/a".to_string()]);
         assert_eq!(e.revision, 2);
+    }
+
+    #[test]
+    fn offline_drops_orphaned_pending() {
+        let mut s = StudioState::default();
+        s.pending
+            .insert("a".into(), PendingKind::Generic("x".into()));
+        s.apply(StudioMsg::ConnectionChanged(ConnectionState::Offline {
+            socket: "s".into(),
+            error: None,
+        }));
+        assert!(s.pending.is_empty());
+        assert!(s.last_error.is_some());
+        // A clean offline with nothing in flight stays quiet.
+        s.last_error = None;
+        s.apply(StudioMsg::ConnectionChanged(ConnectionState::Offline {
+            socket: "s".into(),
+            error: None,
+        }));
+        assert!(s.last_error.is_none());
     }
 
     #[test]

@@ -132,8 +132,22 @@ async fn worker_loop(endpoint: String, emit: Emitter, mut cmd_rx: mpsc::Receiver
         }
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(std::time::Duration::from_secs(10));
-        // Drain stale commands while offline so a reconnect starts fresh.
-        while cmd_rx.try_recv().is_ok() {}
+        // Fail queued UI commands instead of silently dropping them: their
+        // UI `pending` rows would otherwise leak until the UI safety sweep.
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            // Fire-and-forget internals need no reply.
+            if matches!(cmd, StudioCmd::RefreshAudit { .. }) {
+                continue;
+            }
+            let req_id = cmd.req_id().to_string();
+            route_failure(
+                &emit,
+                cmd,
+                req_id,
+                RpcFailure::new(-32000, "Not connected — daemon is down; retry when live."),
+            )
+            .await;
+        }
     }
 }
 
