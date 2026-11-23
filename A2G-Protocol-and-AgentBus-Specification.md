@@ -1,12 +1,23 @@
 # Agent-to-GUI Protocol (A2G) & AgentBus (`abusd`) Technical Specification
 
-- **Specification Version:** `0.1.0-draft`
+- **Specification Version:** `0.2.0-draft`
 - **Protocol Acronym:** A2G (Agent-to-GUI Protocol)
 - **Reference Broker Runtime:** AgentBus (`abusd` daemon / `abus` CLI)
 - **Wire Encoding:** JSON-RPC 2.0 (UTF-8 NDJSON over IPC / WebSocket Text Frames)
 - **State Diff Format:** IETF RFC 6902 (JSON Patch)
 - **Northbound Interop:** Model Context Protocol (MCP) & AG-UI Compatible
 - **Status:** Draft Standard Specification
+
+---
+
+## Changelog (`0.1.0` → `0.2.0`)
+
+- **Concurrency & Optimistic Locking:** Added per-instance tool serialization, optional `expectedStateRevisions` guards (`-32009 StateRevisionConflict`), and human-takeover preemption (`-32010 HumanPreempted`) during visual telegraphing.
+- **Long-Running Tools & Cancellation:** Added `a2g.tool.progress`, `a2g.tool.cancel`, and the async `accepted` job contract.
+- **Strict Undo Semantics:** Clarified LIFO undo stack enforcement per instance and updated the React SDK example to eliminate stale closures.
+- **State Resync Contract:** Formally specified the `a2g.state.snapshot` RPC for recovering from `baseRevision` mismatches.
+- **WebSocket Security & Trust Tiers:** Added mandatory `Origin` header validation for loopback WebSockets and distinguished `attested_local` (IPC) vs. `unattested_ws` (WebSocket) trust tiers.
+- **Platform Fixes:** Corrected the Windows Named Pipe path (`\\.\pipe\agentbus-<SID>-v1`), fixed NDJSON newline formatting, and replaced the Windows Task Manager hotkey collision (`Ctrl+Shift+Escape`) with `Ctrl+Alt+Shift+Escape`.
 
 ---
 
@@ -19,7 +30,7 @@
 5. [Wire Protocol Lifecycle & JSON-RPC 2.0 Methods](#5-wire-protocol-lifecycle--json-rpc-20-methods)
 6. [State Synchronization (RFC 6902 JSON Patch)](#6-state-synchronization-rfc-6902-json-patch)
 7. [Bidirectional Event Pub/Sub & Debouncing](#7-bidirectional-event-pubsub--debouncing)
-8. [Visual Feedback & Human-in-the-Loop (HITL) Contract](#8-visual-feedback--human-in-the-loop-hitl-contract)
+8. [Visual Feedback, Concurrency & Human-in-the-Loop (HITL) Contract](#8-visual-feedback-concurrency--human-in-the-loop-hitl-contract)
 9. [Northbound MCP Bridge & Progressive Discovery](#9-northbound-mcp-bridge--progressive-discovery)
 10. [Window Management & Workspace Orchestration](#10-window-management--workspace-orchestration)
 11. [Security, Process Attestation & Permission Model](#11-security-process-attestation--permission-model)
@@ -40,7 +51,7 @@ Historically, desktop automation for AI agents has been forced into a false dich
 
 ### 1.2 Core Design Pillars of A2G & AgentBus
 1. **Live View-Scoped Capabilities:** GUI applications dynamically mount and unmount structured tools, observable states, and event triggers as the user navigates across screens, tabs, and modals.
-2. **Synchronized Visual Telegraphing:** Every agent tool invocation is paired with visual cues inside the host GUI (smooth scrolling into view, component highlight rings, floating reason pills, and one-click undo affordances) so a human watching the screen can follow and steer the agent.
+2. **Synchronized Visual Telegraphing & Human Priority:** Every agent tool invocation is paired with visual cues inside the host GUI (smooth scrolling into view, component highlight rings, floating reason pills, and one-click undo affordances), and human input always preempts in-flight visual telegraphing.
 3. **Reactive Event Pub/Sub:** Agents do not poll screenshots; they subscribe to high-level semantic events across multiple desktop apps via the central `abusd` broker.
 4. **First-Class Window & Workspace Orchestration:** `abusd` coordinates window surfacing, semantic screen snapping, and multi-app tiling layouts so visual feedback is never hidden behind minimized or occluded windows.
 5. **Native MCP & AG-UI Interoperability:** Southbound state synchronization uses RFC 6902 JSON Patch (`STATE_DELTA`) aligned with AG-UI, while the Northbound broker exposes a compliant Model Context Protocol (MCP) server for immediate compatibility with existing AI agent runtimes.
@@ -66,17 +77,17 @@ AgentBus decouples **Host GUI Applications** (Southbound) from **AI Agents and C
 |  | Registry (@focused)|  | (Glob Match/Debounce) |  | Tiling Engine + Snapshots|  |
 |  +--------------------+  +-----------------------+  +--------------------------+  |
 |  +-----------------------------------------------------------------------------+  |
-|  | Security Gatekeeper (OS Peer Attestation, Capability Tiers, Confirm Policy) |  |
+|  | Security Gatekeeper (Trust Tiers, Peer Attestation, Concurrency & Policy)   |  |
 |  +-----------------------------------------------------------------------------+  |
 +-------------------+------------------------------+------------------------------+-+
                     |                              |                              |
          Unix Socket / Named Pipe       Loopback WebSocket             OS Window Adapter
-                    |                              |                              |
+            (attested_local)              (unattested_ws)                         |
 +-------------------v--------------+ +-------------v----------------+ +-----------v-+
 | GUI App A (e.g., Video Editor)   | | GUI App B (e.g., Code IDE)   | | Native /    |
 |  - Embedded A2G SDK              | |  - Embedded A2G SDK          | | Wayland /   |
 |  - Visual Synchronizer Overlay   | |  - Visual Synchronizer       | | Win32 /     |
-|  - Reactive UI Store + Undo      | |  - Reactive UI Store         | | macOS AX    |
+|  - Reactive UI Store + LIFO Undo | |  - Reactive UI Store         | | macOS AX    |
 +----------------------------------+ +------------------------------+ +-------------+
 ```
 
@@ -85,8 +96,8 @@ AgentBus decouples **Host GUI Applications** (Southbound) from **AI Agents and C
 | Component | Role | Direction | Transport | Primary Interface |
 |---|---|---|---|---|
 | **Host App + A2G SDK** | Exposes live UI tools, state slices, and events | Southbound | Unix Socket, Named Pipe, WebSocket | A2G JSON-RPC 2.0 |
-| **Visual Synchronizer** | Renders highlights, status pills, and HITL approvals | In-Process (GUI) | Native UI / DOM hooks | SDK Lifecycle Hooks |
-| **AgentBus Daemon (`abusd`)** | Multiplexes apps, routes calls, debounces events | Central Broker | Local IPC + Loopback WS | A2G Router + Policy Engine |
+| **Visual Synchronizer** | Renders highlights, status pills, preemption, and HITL approvals | In-Process (GUI) | Native UI / DOM hooks | SDK Lifecycle Hooks |
+| **AgentBus Daemon (`abusd`)** | Multiplexes apps, serializes calls, caches state, debounces events | Central Broker | Local IPC + Loopback WS | A2G Router + Policy Engine |
 | **MCP Bridge Adapter** | Translates A2G primitives for LLM agents | Northbound | `stdio`, Streamable HTTP | Model Context Protocol |
 | **AgentBus CLI (`abus`)** | Developer inspection, event tailing, manual calls | Northbound | Unix Socket, Named Pipe | A2G Admin RPC |
 
@@ -110,23 +121,23 @@ a2g://<app_id>/<instance_id>/<namespace>/<identifier>
 
 `abusd` listens simultaneously on two local transport channels so both native binaries (Rust, C++, Swift, Python) and sandboxed browser/webview renderers (Electron, Tauri, CEF) can connect without elevated privileges.
 
-### 3.1 Local IPC Socket Endpoints (Primary)
+### 3.1 Local IPC Socket Endpoints (Primary — `attested_local`)
 - **Linux:** `$XDG_RUNTIME_DIR/agentbus/abusd.sock` (fallback: `/tmp/agentbus-<uid>/abusd.sock`, directory permissions `0700`, socket permissions `0600`).
 - **macOS:** `~/Library/Application Support/agentbus/abusd.sock` (`0600` permissions).
-- **Windows:** Named Pipe at `\.\pipegentbus-<SID>-v1` restricted via Windows ACL to the current user SID.
+- **Windows:** Named Pipe at `\\.\pipe\agentbus-<SID>-v1` restricted via Windows ACL to the current user SID.
 
-### 3.2 Loopback WebSocket Endpoint (Webview / Renderer Fallback)
+### 3.2 Loopback WebSocket Endpoint (Webview / Renderer Fallback — `unattested_ws`)
 - **Endpoint:** `ws://127.0.0.1:4120/v1/a2g` (configurable via `AGENTBUS_WS_PORT`).
 - **Authentication:** Requires a 256-bit per-session random bearer token generated by `abusd` on startup and written to `~/.config/agentbus/session.token` (`0600`). Clients pass the token via the `Authorization: Bearer <token>` header or the `Sec-WebSocket-Protocol: a2g.v1, token.<token>` subprotocol header.
+- **Mandatory `Origin` Validation:** To prevent Cross-Site WebSocket Hijacking (CSWSH) from arbitrary web pages open in a user's browser, `abusd` MUST inspect the HTTP `Origin` header during the WebSocket upgrade handshake. Connections carrying an `Origin` header not explicitly present in `abusd`'s allowlist (e.g., `tauri://localhost`, `app://-`, or configured `http://localhost:<port>` dev origins) MUST be rejected with HTTP `403 Forbidden`.
 
 ### 3.3 Wire Framing
-1. **Unix Domain Sockets & Named Pipes:** Messages MUST be framed as **Newline-Delimited JSON (NDJSON)**. Each JSON-RPC 2.0 packet is serialized as compact UTF-8 JSON without embedded unescaped newlines and terminated by a single line-feed byte `
-` (`0x0A`).
+1. **Unix Domain Sockets & Named Pipes:** Messages MUST be framed as **Newline-Delimited JSON (NDJSON)**. Each JSON-RPC 2.0 packet is serialized as compact UTF-8 JSON without embedded unescaped newlines and terminated by a single line-feed byte `\n` (`0x0A`).
 2. **WebSockets:** Each JSON-RPC 2.0 object MUST be transmitted as a single discrete WebSocket UTF-8 Text Frame (`opcode 0x1`).
 
 ### 3.4 Heartbeat & Liveness Detection
 - `abusd` emits a transport-level ping or `a2g.session.ping` every `10,000ms`.
-- If an application instance fails to respond within `5,000ms` or its socket EOFs, `abusd` immediately marks the instance disconnected, purges its tools from active discovery, and broadcasts `a2g://<app_id>/<instance_id>/events/session.disconnected` to subscribed controllers.
+- If an application instance fails to respond within `5,000ms` or its socket EOFs, `abusd` immediately marks the instance disconnected, purges its tools from active discovery, cancels any pending calls with `-32005 InstanceDisconnected`, and broadcasts `a2g://<app_id>/<instance_id>/events/session.disconnected` to subscribed controllers.
 
 ---
 
@@ -135,7 +146,11 @@ a2g://<app_id>/<instance_id>/<namespace>/<identifier>
 All A2G payloads validate against JSON Schema Draft 2020-12. The canonical TypeScript definitions below govern all wire objects:
 
 ```typescript
-export type ProtocolVersion = "0.1.0";
+export type ProtocolVersion = "0.2.0";
+
+export type TrustTier =
+  | "attested_local" // Connected via local IPC with OS kernel peer attestation
+  | "unattested_ws"; // Connected via loopback WebSocket with token + Origin validation
 
 export type CapabilityTier =
   | "read"        // Non-mutating inspection; executes without visual interruption
@@ -152,6 +167,10 @@ export type SurfacePolicy =
   | "ensure_visible"  // Unminimize and raise window above occluding windows without stealing typing focus
   | "focus_and_raise" // Unminimize, raise to top of Z-order, and grant OS keyboard focus
   | "background";     // Do not alter window visibility or Z-order
+
+export type ExecutionMode =
+  | "sync"          // Completes within a single JSON-RPC request/response (default)
+  | "async_job";    // Returns immediately with status: "accepted" + jobId; reports via events/progress
 
 export interface AppInstanceManifest {
   protocolVersion: ProtocolVersion;
@@ -175,7 +194,8 @@ export interface GuiToolSchema {
   description: string;                   // Clear semantic guidance for LLM tool selection
   tier: CapabilityTier;
   defaultVisualMode: VisualMode;
-  undoable: boolean;                     // True if handler returns an undo closure
+  executionMode?: ExecutionMode;         // Defaults to "sync"
+  undoable: boolean;                     // True if handler integrates with undo stack
   targetElementHint?: string;            // Human-readable UI region, e.g., "Timeline Track 1"
   inputSchema: Record<string, unknown>;  // JSON Schema Draft 2020-12 object
   outputSchema?: Record<string, unknown>;
@@ -222,7 +242,7 @@ Invoked by the Host App SDK immediately upon connecting to `abusd`.
   "method": "a2g.session.register",
   "params": {
     "manifest": {
-      "protocolVersion": "0.1.0",
+      "protocolVersion": "0.2.0",
       "appId": "studio.j2v.editor",
       "appName": "J2V Video Editor",
       "appVersion": "0.9.0",
@@ -248,8 +268,9 @@ Invoked by the Host App SDK immediately upon connecting to `abusd`.
   "result": {
     "registered": true,
     "canonicalInstanceUri": "a2g://studio.j2v.editor/win-1",
+    "trustTier": "attested_local",
     "verifiedPid": 34912,
-    "brokerVersion": "0.1.0"
+    "brokerVersion": "0.2.0"
   }
 }
 ```
@@ -270,6 +291,7 @@ GUI applications are stateful and hierarchical. When a user opens a modal, switc
         "description": "Inserts an animation keyframe at the specified timestamp on the active layer.",
         "tier": "mutate",
         "defaultVisualMode": "telegraph",
+        "executionMode": "sync",
         "undoable": true,
         "targetElementHint": "Keyframe Dope Sheet",
         "inputSchema": {
@@ -293,7 +315,7 @@ GUI applications are stateful and hierarchical. When a user opens a modal, switc
 ```
 
 ### 5.3 Tool Execution (`a2g.tool.invoke`)
-Sent by an Agent/Controller to `abusd`, which validates policy, ensures the target window satisfies `surfacePolicy`, and routes the call to the target application instance.
+Sent by an Agent/Controller to `abusd`, which validates policy, checks optional optimistic concurrency guards (`expectedStateRevisions`), enforces per-instance serialization for mutating tools, ensures the target window satisfies `surfacePolicy`, and routes the call to the target application instance.
 
 **Request (Controller → Broker → App):**
 ```json
@@ -308,6 +330,9 @@ Sent by an Agent/Controller to `abusd`, which validates policy, ensures the targ
       "timeMs": 2400,
       "easing": "spring"
     },
+    "expectedStateRevisions": {
+      "timeline.selection": 14
+    },
     "executionContext": {
       "agentId": "opencode-agent",
       "visualMode": "telegraph",
@@ -318,7 +343,9 @@ Sent by an Agent/Controller to `abusd`, which validates policy, ensures the targ
 }
 ```
 
-**Response (App → Broker → Controller):**
+If any state named in `expectedStateRevisions` has a newer cached revision in `abusd`, the broker immediately rejects the call with `-32009 StateRevisionConflict` without disturbing the GUI.
+
+**Synchronous Response (`executionMode: "sync"`):**
 ```json
 {
   "jsonrpc": "2.0",
@@ -344,8 +371,30 @@ Sent by an Agent/Controller to `abusd`, which validates policy, ensures the targ
 }
 ```
 
+**Asynchronous Job Response (`executionMode: "async_job"`):**
+For long-running operations (e.g., video rendering, project indexing, large exports), the tool handler returns immediately with `status: "accepted"` and a `jobId`. Progress is streamed via `a2g.tool.progress`, and terminal completion is delivered via `a2g.events.emit`.
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "call-903",
+  "result": {
+    "status": "accepted",
+    "resolvedInstance": "a2g://studio.j2v.editor/win-1",
+    "actionId": "act-77c2",
+    "jobId": "job-render-99",
+    "completionTopic": "a2g://studio.j2v.editor/win-1/events/render.completed"
+  }
+}
+```
+
 ### 5.4 Action Undo & Rollback (`a2g.tool.undo`)
 Triggered either by the human user clicking the inline **"Undo"** button in the GUI overlay or programmatically by the agent via `actionId`.
+
+**LIFO Undo Stack Contract:**
+To prevent out-of-order closures from silently clobbering subsequent edits, `abusd` enforces a **strict per-instance LIFO undo stack** by default:
+- Only the most recent mutating `actionId` on a given app instance is eligible for `a2g.tool.undo`.
+- If a newer mutating tool call executes—or if the host app emits a state delta caused by direct human editing—previous `actionId` entries are marked superseded. Calling `a2g.tool.undo` on a superseded `actionId` MUST return `-32004 UndoUnavailable`.
+- Applications backed by a native transactional command history (e.g., CRDTs or multi-track undo stacks) may opt into app-managed undo resolution, in which case the host app is responsible for validating whether `actionId` can still be safely reverted.
 
 **Request (Controller → Broker → App):**
 ```json
@@ -371,6 +420,41 @@ Triggered either by the human user clicking the inline **"Undo"** button in the 
     "stateDelta": [
       { "op": "remove", "path": "/layers/0/keyframes/3" }
     ]
+  }
+}
+```
+
+### 5.5 In-Flight Progress & Cancellation (`a2g.tool.progress` & `a2g.tool.cancel`)
+
+#### Progress Notification (`a2g.tool.progress`)
+Emitted by the Host App during long-running synchronous or `async_job` tool executions so agents and UI overlays can track progress without polling.
+
+**Notification (App → Broker → Controller):**
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "a2g.tool.progress",
+  "params": {
+    "requestId": "call-903",
+    "jobId": "job-render-99",
+    "progress": 0.45,
+    "message": "Encoding frame 450 of 1000"
+  }
+}
+```
+
+#### Cancellation (`a2g.tool.cancel`)
+Sent by a Controller—or automatically by `abusd` when the human triggers the global Emergency Stop hotkey (`-32007`)—to abort an in-flight tool call or `async_job`. Host SDKs MUST wire this notification to an `AbortSignal` (or platform equivalent) passed into the tool handler so partial work can be cleaned up immediately.
+
+**Notification (Controller / Broker → App):**
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "a2g.tool.cancel",
+  "params": {
+    "requestId": "call-903",
+    "jobId": "job-render-99",
+    "reason": "emergency_stop"
   }
 }
 ```
@@ -425,6 +509,7 @@ Whenever the reactive state inside the GUI app changes (whether due to human int
     "uri": "a2g://studio.j2v.editor/win-1/states/timeline.selection",
     "baseRevision": 14,
     "revision": 15,
+    "origin": "human",
     "patch": [
       { "op": "replace", "path": "/playheadMs", "value": 4150 },
       { "op": "replace", "path": "/selectedClipId", "value": "clip-outro" }
@@ -433,7 +518,40 @@ Whenever the reactive state inside the GUI app changes (whether due to human int
 }
 ```
 
-If `baseRevision` does not match the broker's current revision for that URI (indicating a dropped packet), `abusd` requests a full `a2g.state.snapshot` resync from the host app.
+The optional `origin` field (`"human" | "agent" | "system"`) allows `abusd` to invalidate superseded agent undo entries whenever the human manually modifies the same state slice.
+
+### 6.3 Full State Resynchronization (`a2g.state.snapshot`)
+If `abusd` receives an `a2g.state.delta` whose `baseRevision` does not match the broker's cached revision (indicating a dropped packet or patch application failure), `abusd` marks the state slice dirty and invokes `a2g.state.snapshot` on the Host App to recover a consistent baseline.
+
+**Request (Broker → App):**
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "sync-42",
+  "method": "a2g.state.snapshot",
+  "params": {
+    "uri": "a2g://studio.j2v.editor/win-1/states/timeline.selection",
+    "reason": "revision_mismatch"
+  }
+}
+```
+
+**Response (App → Broker):**
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "sync-42",
+  "result": {
+    "uri": "a2g://studio.j2v.editor/win-1/states/timeline.selection",
+    "revision": 15,
+    "snapshot": {
+      "selectedClipId": "clip-outro",
+      "playheadMs": 4150,
+      "zoomLevel": 1.5
+    }
+  }
+}
+```
 
 ---
 
@@ -508,9 +626,9 @@ After applying the subscriber's `debounceMs` window, `abusd` pushes a single eve
 
 ---
 
-## 8. Visual Feedback & Human-in-the-Loop (HITL) Contract
+## 8. Visual Feedback, Concurrency & Human-in-the-Loop (HITL) Contract
 
-To ensure human observers are never surprised by invisible background mutations, every A2G SDK MUST implement the **Visual Synchronizer State Machine**.
+To ensure human observers are never surprised by invisible background mutations—and never have to fight an agent for control of the UI—every A2G SDK and `abusd` instance MUST implement the **Visual Synchronizer & Concurrency Contract**.
 
 ### 8.1 Visual Execution Modes
 
@@ -526,8 +644,16 @@ When an A2G SDK receives `a2g.tool.invoke` with `visualMode: "telegraph"`:
 1. **Target Resolution:** Resolve the bound DOM node (`HTMLElement` ref) or native widget handle registered with the tool.
 2. **Viewport Alignment:** If the element intersects less than 80% of the visible scroll container, smoothly scroll it into center view (`scrollIntoView({ behavior: "smooth", block: "center" })`) and wait up to `150ms` for scroll settlement.
 3. **Pre-Execution Cue (`250ms`):** Render a high-contrast animated outline border (`2px solid #0075ff` with `4px` offset pulse) around the bounding box of the target widget, accompanied by a floating pill displaying `executionContext.reason`.
-4. **In-Thread Reactive Mutation:** Execute the tool `handler(arguments)` inside the main UI state store so inputs, sliders, canvas nodes, or timelines animate visibly.
-5. **Post-Execution Rollback Affordance (`4000ms`):** If `undoable: true`, transition the status pill to a compact `"Agent updated [Target] • [Undo]"` badge. Clicking **Undo** invokes the registered undo closure locally and emits `a2g.tool.undone` to `abusd`.
+4. **Human-Takeover Check:** If the human initiates direct input inside the window during Step 2 or Step 3 (see Section 8.3), abort immediately before mutating state.
+5. **In-Thread Reactive Mutation:** Execute the tool `handler(arguments, { signal })` inside the main UI state store so inputs, sliders, canvas nodes, or timelines animate visibly.
+6. **Post-Execution Rollback Affordance (`4000ms`):** If `undoable: true`, transition the status pill to a compact `"Agent updated [Target] • [Undo]"` badge. Clicking **Undo** invokes the registered undo closure locally and emits `a2g.tool.undone` to `abusd`.
+
+### 8.3 Concurrency Serialization & Human-Takeover Preemption
+1. **Per-Instance Mutating Queue:** `abusd` MUST serialize all `tier: "mutate"` and `tier: "destructive"` calls targeting the same `canonicalInstanceUri` in strict FIFO order. Concurrent `tier: "read"` calls may execute in parallel without blocking the mutating queue.
+2. **Human-Takeover Preemption (`-32010 HumanPreempted`):** Human input always has strictly higher priority than agent automation. During the `telegraph` pre-execution phase (scroll settlement + `250ms` highlight window), the SDK listens for local user interaction events (`pointerdown`, `keydown`, `wheel`, or native drag gestures) within the target window. If user input is detected before `handler()` begins:
+   - The SDK immediately dismisses the highlight ring and reason pill.
+   - The SDK aborts execution without mutating application state.
+   - The SDK returns JSON-RPC error `-32010 (HumanPreempted)` so the agent knows the human took control and should re-read state before retrying.
 
 ---
 
@@ -539,11 +665,11 @@ Running `abusd mcp` starts a standard **Model Context Protocol (MCP)** server ov
 If 10 desktop applications expose 30 tools each, injecting 300 tool schemas into an LLM context window degrades accuracy and wastes tokens. `abusd` solves this via a two-tier discovery surface:
 
 #### Tier 1: Core Meta-Tools (Always Mounted — 6 Tools Total)
-1. **`agentbus_list_apps`**: Lists all connected GUI applications, their `instanceUri`, window titles, focus state, display placement, and counts of mounted tools/states/events.
+1. **`agentbus_list_apps`**: Lists all connected GUI applications, their `instanceUri`, `trustTier`, window titles, focus state, display placement, and counts of mounted tools/states/events.
 2. **`agentbus_inspect_app`**: Accepts an `instanceUri` (or `appId`) and returns the full JSON Schemas for all currently mounted tools, readable states, and subscribable events in that view.
-3. **`agentbus_call_tool`**: Invokes any A2G tool (`target`, `arguments`, `visualMode`, `surfacePolicy`, `reason`).
-4. **`agentbus_undo_action`**: Reverts a previously executed `actionId`.
-5. **`agentbus_read_state`**: Reads the live JSON snapshot of any `a2g://.../states/*` URI.
+3. **`agentbus_call_tool`**: Invokes any A2G tool (`target`, `arguments`, `expectedStateRevisions`, `visualMode`, `surfacePolicy`, `reason`).
+4. **`agentbus_undo_action`**: Reverts the latest undoable `actionId` on an app instance.
+5. **`agentbus_read_state`**: Reads the live JSON snapshot and `revision` of any `a2g://.../states/*` URI.
 6. **`agentbus_arrange_workspace`**: Controls window snapping, resizing, minimizing, PiP, multi-window tiling presets, and workspace snapshot restoration.
 
 #### Tier 2: Dynamic Focused-App Tool Injection (Optional Flag `--expose-focused-tools`)
@@ -710,14 +836,14 @@ Arranges multiple open applications simultaneously into a synchronized layout an
 ```
 
 **Tiling Calculation Rules in `abusd`:**
-Given monitor `workArea = { x: Wx, y: Wy, width: Ww, height: Wh }` and `gapPx = G`:
-- **`split-horizontal` (2 windows, ratios `[r1, r2]`):**
-  - Available width `Aw = Ww - (3 * G)`, Available height `Ah = Wh - (2 * G)`.
-  - Window 1: `{ x: Wx + G, y: Wy + G, width: round(Aw * r1), height: Ah }`.
-  - Window 2: `{ x: Wx + (2 * G) + round(Aw * r1), y: Wy + G, width: round(Aw * r2), height: Ah }`.
-- **`main-and-stack` (1 main window + `N` stacked windows on the right, ratios `[rMain, rStack]`):**
-  - Main window occupies the left column of width `round(Aw * rMain)` and full height `Ah`.
-  - Each of the `N` right-hand stack windows receives width `round(Aw * rStack)` and height `floor((Ah - ((N - 1) * G)) / N)`.
+Given monitor `workArea` with origin $(W_x, W_y)$, dimensions $(W_w, W_h)$, and gap $G = \text{gapPx}$:
+- **`split-horizontal` (2 windows, ratios $[r_1, r_2]$):**
+  - Available width $A_w = W_w - 3G$, available height $A_h = W_h - 2G$.
+  - Window 1: $x = W_x + G$, $y = W_y + G$, $\text{width} = \text{round}(A_w \cdot r_1)$, $\text{height} = A_h$.
+  - Window 2: $x = W_x + 2G + \text{round}(A_w \cdot r_1)$, $y = W_y + G$, $\text{width} = \text{round}(A_w \cdot r_2)$, $\text{height} = A_h$.
+- **`main-and-stack` (1 main window + $N$ stacked windows on the right, ratios $[r_{\text{main}}, r_{\text{stack}}]$):**
+  - Main window occupies the left column of width $\text{round}(A_w \cdot r_{\text{main}})$ and full height $A_h$.
+  - Each of the $N$ right-hand stack windows receives width $\text{round}(A_w \cdot r_{\text{stack}})$ and height $\lfloor (A_h - (N - 1)G) / N \rfloor$.
 - **Minimum Size Clamping:** If a target window reports `minSize` larger than its computed slot, `abusd` clamps the rectangle to `minSize` and shifts adjacent slots or overlaps gracefully rather than failing the RPC.
 
 #### 2. Restore User Workspace Snapshot (`a2g.workspace.restore`)
@@ -746,14 +872,15 @@ Every A2G-compliant SDK automatically emits three standard window events under `
 
 Because AgentBus controls live user sessions, `abusd` enforces defense-in-depth at the broker layer:
 
-1. **Kernel Socket Peer Attestation:**
-   When a process connects over a Unix Domain Socket or Named Pipe, `abusd` queries OS kernel credentials (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS, `GetNamedPipeClientProcessId` on Windows) to verify the true OS `PID`, `UID`, and executable path of the client. An application cannot spoof another application's `pid` or `appId`.
+1. **Transport Trust Tiers & Kernel Peer Attestation:**
+   - **`attested_local` (Unix Socket / Named Pipe):** `abusd` queries OS kernel credentials (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS, `GetNamedPipeClientProcessId` on Windows) to verify the true OS `PID`, `UID`, and executable path of the client. An application cannot spoof another application's `pid` or `appId`.
+   - **`unattested_ws` (Loopback WebSocket):** Because TCP loopback does not provide kernel peer credentials, WebSocket connections MUST pass both the 256-bit `session.token` and strict `Origin` allowlist validation (Section 3.2). By default, `unattested_ws` clients cannot register under an `appId` already claimed by an `attested_local` executable, and `abusd` policies may restrict `unattested_ws` clients from invoking Northbound admin RPCs (`a2g.workspace.*`).
 2. **Mandatory Tier Escalation:**
    - Tools declared with `tier: "destructive"` ALWAYS execute with `visualMode: "confirm"` and `surfacePolicy: "focus_and_raise"`. Even if an agent passes `visualMode: "fast"`, `abusd` overrides it to `"confirm"` before forwarding to the host application.
 3. **Human Emergency Stop (`Hotkey / Panic Kill`):**
-   - Pressing the global OS shortcut (`Ctrl+Shift+Escape` or `Cmd+Opt+Backspace` registered by `abusd`) immediately aborts all in-flight `a2g.tool.invoke` requests with `-32007 (EmergencyStop)`, freezes agent event triggers, and offers a one-click workspace + undo rollback.
+   - Pressing the configurable global OS shortcut (**`Ctrl+Alt+Shift+Escape`** on Windows/Linux, **`Cmd+Opt+Backspace`** on macOS—avoiding the Windows Task Manager `Ctrl+Shift+Escape` reservation) immediately broadcasts `a2g.tool.cancel` to all host apps with `reason: "emergency_stop"`, aborts all in-flight `a2g.tool.invoke` requests with `-32007 (EmergencyStop)`, freezes agent event triggers, and offers a one-click workspace + undo rollback.
 4. **Audit Trail Logging:**
-   - Every tool invocation, argument payload, resulting `stateDelta`, and window geometry change is logged locally to `~/.local/state/agentbus/audit.jsonl` with timestamps and `agentId` attribution.
+   - Every tool invocation, argument payload, resulting `stateDelta`, and window geometry change is logged locally to `~/.local/state/agentbus/audit.jsonl` with timestamps, `trustTier`, and `agentId` attribution.
 
 ---
 
@@ -764,20 +891,24 @@ Because AgentBus controls live user sessions, `abusd` enforces defense-in-depth 
 | `-32001` | `ElementNotMounted` | Target tool or UI widget is not mounted in the current view | Inspect app state or navigate to the view containing the tool |
 | `-32002` | `UserRejectedAction` | Human clicked **Reject** on an inline `confirm` prompt | Respect user refusal; ask user for updated instructions |
 | `-32003` | `ConfirmationTimeout` | Human did not respond to confirmation prompt within timeout (`60s`) | Pause workflow and notify user |
-| `-32004` | `UndoUnavailable` | Target `actionId` is not undoable or was superseded by newer state | Inspect current state via `a2g.state.read` |
+| `-32004` | `UndoUnavailable` | Target `actionId` is not undoable or was superseded on the LIFO stack | Inspect current state via `a2g.state.read` |
 | `-32005` | `InstanceDisconnected` | Target GUI window closed or crashed during execution | Call `agentbus_list_apps` to verify running instances |
-| `-32006` | `PermissionDenied` | Broker security policy blocked agent from calling target capability | Request user permission elevation in `abus` policy config |
+| `-32006` | `PermissionDenied` | Broker security policy blocked agent or `Origin` / `trustTier` check failed | Request user permission elevation in `abus` policy config |
 | `-32007` | `EmergencyStop` | Human triggered the global AgentBus pause/abort shortcut | Halt all pending tool calls immediately |
-| `-32008` | `WindowOperationFailed`| OS window manager rejected move/resize (e.g., locked fullscreen) | Fall back to in-app scroll/focus without resizing window |
+| `-32008` | `WindowOperationFailed` | OS window manager rejected move/resize (e.g., locked fullscreen) | Fall back to in-app scroll/focus without resizing window |
+| `-32009` | `StateRevisionConflict` | `expectedStateRevisions` did not match current cached state revision | Call `a2g.state.read`, reconcile changes, and retry if still valid |
+| `-32010` | `HumanPreempted` | Human interacted with the target window during visual telegraphing | Yield to human; re-read state after activity settles |
 
 ---
 
 ## 13. Reference Client SDK Specification (`@agentbus/react`)
 
-For Electron, Tauri, and Webview-based desktop applications, `@agentbus/react` provides declarative hooks that automate capability registration, unmount cleanup, RFC 6902 state diffing, DOM visual highlighting, and window control:
+For Electron, Tauri, and Webview-based desktop applications, `@agentbus/react` provides declarative hooks that automate capability registration, unmount cleanup, RFC 6902 state diffing, DOM visual highlighting, human-takeover preemption, and window control.
+
+Note that `useA2GTool` stores the latest handler via an internal ref (avoiding React stale-closure bugs) and passes an `AbortSignal` so handlers can respond cleanly to `a2g.tool.cancel`:
 
 ```tsx
-import React, { useRef } from "react";
+import React, { useRef, useState } from "react";
 import {
   AgentBusProvider,
   useA2GTool,
@@ -800,8 +931,11 @@ export function VideoEditorApp() {
 
 function TimelineWorkspace() {
   const timelineRef = useRef<HTMLDivElement>(null);
-  const [playheadMs, setPlayheadMs] = React.useState(0);
-  const [clips, setClips] = React.useState([{ id: "clip-1", durationMs: 5000 }]);
+  const [playheadMs, setPlayheadMs] = useState(0);
+  const playheadRef = useRef(playheadMs);
+  playheadRef.current = playheadMs;
+
+  const [clips] = useState([{ id: "clip-1", durationMs: 5000 }]);
 
   // 1. Expose live state (automatically emits RFC 6902 STATE_DELTA patches)
   useA2GState({
@@ -810,7 +944,7 @@ function TimelineWorkspace() {
     value: { playheadMs, clips },
   });
 
-  // 2. Expose view-scoped tool with automatic visual telegraphing on timelineRef
+  // 2. Expose view-scoped tool with automatic visual telegraphing & preemption
   useA2GTool({
     name: "timeline.seek",
     description: "Moves the timeline playhead to the specified timestamp in milliseconds",
@@ -824,8 +958,9 @@ function TimelineWorkspace() {
         timestampMs: { type: "number", minimum: 0 },
       },
     },
-    handler: async ({ timestampMs }) => {
-      const previousMs = playheadMs;
+    handler: async ({ timestampMs }, { signal }) => {
+      if (signal.aborted) return;
+      const previousMs = playheadRef.current;
       setPlayheadMs(timestampMs);
       return {
         data: { currentPlayheadMs: timestampMs },
@@ -857,11 +992,11 @@ The `abus` CLI allows developers and power users to inspect connected GUI applic
 # Start the central broker daemon with Northbound MCP server enabled
 $ abusd --mcp-stdio --ws-port 4120
 
-# List all registered desktop GUI instances and their window states
+# List all registered desktop GUI instances, trust tiers, and window states
 $ abus apps ls
-INSTANCE URI                        PID    STATE    FOCUSED  TOOLS  STATES  WINDOW BOUNDS
-a2g://studio.j2v.editor/win-1       34912  normal   true     14     4       0,32 1640x1380
-a2g://com.microsoft.vscode/win-main 28104  normal   false    22     6       1650,32 910x1380
+INSTANCE URI                        TRUST           PID    STATE    FOCUSED  TOOLS  STATES  WINDOW BOUNDS
+a2g://studio.j2v.editor/win-1       attested_local  34912  normal   true     14     4       0,32 1640x1380
+a2g://com.microsoft.vscode/win-main attested_local  28104  normal   false    22     6       1650,32 910x1380
 
 # Inspect mounted tools and states for a specific app instance
 $ abus inspect a2g://studio.j2v.editor/@focused
