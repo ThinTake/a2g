@@ -2,7 +2,7 @@
 
 Source: `packages/core/src/`. Spec: §§3, 5–8, 11–12.
 
-Status: **implemented (Phase 3 M3.2+M3.3)**. `pnpm --filter @agentbus/core test` green (27 vitest), `typecheck` + `build` green.
+Status: **implemented (Phase 3 M3.2+M3.3)**. `pnpm --filter @agentbus/core test` green (28 vitest), `typecheck` + `build` green.
 
 ## What was built
 
@@ -15,6 +15,8 @@ Status: **implemented (Phase 3 M3.2+M3.3)**. `pnpm --filter @agentbus/core test`
 | Overlay | `visual/overlay.ts` | Closed Shadow DOM `#agentbus-visual-root`, ring `#0075ff` + reason pill + 4s Undo toast + Approve/Reject + Next/Cancel + badge; `data-a2g-overlay` hooks for E2E |
 | Synchronizer | `visual/synchronizer.ts` | `executeWithVisual`: `fast`/`telegraph`/`confirm`/`step_by_step`; destructive forces `confirm`+`focus_and_raise`; 250ms takeover window; `-32002`/`-32010` errors |
 | Takeover | `visual/takeover.ts` | Capture-phase `pointerdown`/`keydown` → abort before mutation |
+| Reconnect resync | `client.ts` `resyncSession`/`publishSnapshot` | Every redial re-registers the same instance and re-publishes the full tool/state/event set + live snapshots, so a dropped socket never leaves emits flowing while discovery is empty; `register()` also publishes the snapshot for tools mounted before connect |
+| Origin attribution | `client.ts` `insideToolHandler` | True while a tool handler runs; `useA2GState` marks handler-driven mutations `origin:"agent"` (no LIFO supersede) and direct UI edits `origin:"human"` (supersede, per §6.2) |
 
 ## API (frozen for React/demo)
 

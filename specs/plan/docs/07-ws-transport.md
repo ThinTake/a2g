@@ -25,7 +25,7 @@ Origin: http://localhost:5173 | tauri://localhost | app://- | (missing)
 
 - Missing/empty `Origin` allowed (native WS clients send none). Otherwise host must be `localhost`, `127.0.0.1`, `[::1]`, or scheme `app://`. Anything else → `403`. Missing/invalid token → `401` + `WWW-Authenticate: Bearer`.
 - Framing: one JSON-RPC object per UTF-8 text frame (`opcode 0x1`). Binary frames close. Same `handle_line` as IPC, tagged `WebSocket` in audit logs.
-- Heartbeat: `a2g.session.ping` notification every `ping_interval` (same as IPC); liveness sweep reuses `last_seen`.
+- Heartbeat: `a2g.session.ping` is sent as a REQUEST with an incrementing `hb-N` id (same as IPC — see `server::heartbeat_line`). The SDK answers `{ok:true}`; that answer is the inbound traffic that refreshes liveness. Notification-shaped pings were dropped by routers, letting quiet tabs look dead ~15s after their last message (`liveness.rs` pins this).
 - Trust tier: WS registers as `unattested_ws` path (Phase 4 hardens `appId` claim checks; Phase 3 already routes identically).
 
 ## Origin allowlist (exact)

@@ -137,6 +137,35 @@ describe("A2GClient", () => {
     await client.close();
   });
 
+  it("initial register publishes pre-mounted capabilities snapshot", async () => {
+    // Real mount order: children register tools/states BEFORE the parent's
+    // connect effect opens the socket, so the batched patch flushes into the
+    // void. register() must re-publish the full snapshot on success.
+    const { client, getWs } = makeClient();
+    client.registerTool("timeline.seek", async () => ({ ok: true }), { tier: "mutate" });
+    client.registerState("timeline.state", { n: 1 });
+    client.registerEvent("render.completed");
+    await new Promise((r) => setTimeout(r, 10)); // let the premature batch flush drop
+    await client.connect();
+    const ws = getWs();
+    if (!ws) throw new Error("no ws");
+    const regP = client.register();
+    const regLine = ws.sent[ws.sent.length - 1] ?? "";
+    const regMsg = JSON.parse(regLine) as { id: string; method: string };
+    expect(regMsg.method).toBe("a2g.session.register");
+    ws.peer(JSON.stringify({ jsonrpc: "2.0", id: regMsg.id, result: { registered: true } }));
+    await regP;
+    const patchLine = ws.sent.find((s) => s.includes("a2g.capabilities.patch")) ?? "";
+    expect(patchLine).not.toBe("");
+    const patch = JSON.parse(patchLine) as {
+      params: { toolsAdded: unknown[]; statesAdded: unknown[]; eventsAdded: unknown[] };
+    };
+    expect(patch.params.toolsAdded).toHaveLength(1);
+    expect(patch.params.statesAdded).toHaveLength(1);
+    expect(patch.params.eventsAdded).toHaveLength(1);
+    await client.close();
+  });
+
   it("register + invoke round-trip", async () => {
     const { client, getWs } = makeClient();
     await client.connect();

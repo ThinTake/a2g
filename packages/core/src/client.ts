@@ -46,6 +46,13 @@ export class A2GClient {
   private notifHandlers = new Map<string, Set<NotificationHandler>>();
   private tools = new Map<string, RegisteredTool>();
   private cancels = new Map<string, AbortController>();
+  /**
+   * True while a tool handler runs (routeRequest invoke path). React bindings
+   * read this at setState call time so agent-caused mutations are attributed
+   * `origin:"agent"` — otherwise every echo would look human and instantly
+   * supersede the broker LIFO entry the call just created.
+   */
+  insideToolHandler = false;
   /** Topics registered via registerEvent (for reconnect resync). */
   private eventDescs = new Map<string, EventDesc>();
   /** State mount meta by full URI (for reconnect resync). */
@@ -196,17 +203,16 @@ export class A2GClient {
     };
     const result = await this.invoke("a2g.session.register", { manifest });
     this.hasRegistered = true;
+    // Publish everything mounted so far: child effects (tools/states) run
+    // before the parent's connect effect, so the batched patch flushed while
+    // the socket was still down and was dropped. Without this snapshot the
+    // app registers with empty capabilities and `inspect` shows nothing.
+    this.publishSnapshot();
     return result;
   }
 
-  /**
-   * Re-establish broker-side session after a reconnect: re-register (same
-   * canonical instance, new conn) then re-publish the FULL current capability
-   * set + live state snapshots. Without this, a dropped socket that redials
-   * can emit events while `apps ls` is empty and invokes fail `-32005`.
-   */
-  private async resyncSession(): Promise<void> {
-    await this.register().catch(() => undefined);
+  /** Re-publish the FULL current capability set + live state snapshots. */
+  publishSnapshot(): void {
     const toolsAdded = [...this.tools.values()].map((t) => t.desc);
     const statesAdded = this.states.listStates().map((s) => {
       const meta = this.stateMeta.get(s.uri);
@@ -231,6 +237,17 @@ export class A2GClient {
       eventsAdded,
       eventsRemoved: [],
     });
+  }
+
+  /**
+   * Re-establish broker-side session after a reconnect: re-register (same
+   * canonical instance, new conn) then re-publish the FULL current capability
+   * set + live state snapshots. Without this, a dropped socket that redials
+   * can emit events while `apps ls` is empty and invokes fail `-32005`.
+   */
+  private async resyncSession(): Promise<void> {
+    // register() re-publishes the full snapshot on success.
+    await this.register().catch(() => undefined);
   }
 
   invoke(method: string, params?: unknown): Promise<unknown> {
@@ -391,6 +408,7 @@ export class A2GClient {
         this.cancels.set(callId, controller);
         const startedAt = Date.now();
         const execMode = p.executionContext?.visualMode ?? tool.visualMode;
+        this.insideToolHandler = true;
         try {
           const { value } = await executeWithVisual({
             target: tool.target,
@@ -450,6 +468,7 @@ export class A2GClient {
             error: { code: typeof err?.code === "number" ? err.code : -32005, message: err?.message ?? "invoke failed" },
           });
         } finally {
+          this.insideToolHandler = false;
           this.cancels.delete(callId);
         }
         return;

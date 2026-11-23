@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useAgentBus } from "./provider.js";
 
 export function useA2GState<T>(
@@ -11,6 +11,17 @@ export function useA2GState<T>(
   const valueRef = useRef(value);
   valueRef.current = value;
   const uriRef = useRef<string | null>(null);
+  // Origin of the next change, captured at setState call time. Tool handlers
+  // run with client.insideToolHandler=true, so their mutations echo back as
+  // agent deltas (no LIFO supersede); direct UI edits stay human (supersede).
+  const originRef = useRef<"human" | "agent" | "system">("human");
+  const setWrapped: Dispatch<SetStateAction<T>> = useCallback(
+    (action) => {
+      originRef.current = client.insideToolHandler ? "agent" : "human";
+      setValue(action);
+    },
+    [client],
+  );
 
   useEffect(() => {
     const uri = client.registerState(name, valueRef.current, {
@@ -40,12 +51,14 @@ export function useA2GState<T>(
   useEffect(() => {
     const uri = uriRef.current;
     if (!uri) return;
+    const origin = originRef.current;
+    originRef.current = "human";
     client.states.setState(uri, value, {
-      origin: "human",
+      origin,
       ...(opts?.debounceMs !== undefined ? { debounceMs: opts.debounceMs } : {}),
       emit: (d) => client.notify("a2g.state.delta", d),
     });
   }, [client, value, opts?.debounceMs]);
 
-  return [value, setValue];
+  return [value, setWrapped];
 }

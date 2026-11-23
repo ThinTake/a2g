@@ -244,7 +244,7 @@ async fn stale_socket_disconnect_keeps_reregistered_owner() {
     .unwrap();
     handle_line(broker.clone(), "app".into(), reg_line.clone()).await;
     // Drain app's register reply.
-    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let v = recv_value(&mut app_rx).await;
             if v.get("id") == Some(&json!("reg-01")) {

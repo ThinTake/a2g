@@ -174,6 +174,40 @@ describe("useA2GState", () => {
     expect(deltas.length).toBeLessThanOrEqual(2);
     unmount();
   });
+
+  it("attributes tool-handler-driven changes as agent (no LIFO supersede)", async () => {
+    vi.spyOn(A2GClient.prototype, "connect").mockResolvedValue(undefined);
+    vi.spyOn(A2GClient.prototype, "register").mockResolvedValue({} as never);
+    vi.spyOn(A2GClient.prototype, "close").mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(A2GClient.prototype, "notify").mockImplementation(() => undefined);
+    let clientRef!: A2GClient;
+    const Comp = (): React.JSX.Element => {
+      const c = useAgentBus();
+      clientRef = c;
+      const [v, setV] = useA2GState("timeline.state", { n: 0 });
+      (globalThis as unknown as { __setV?: typeof setV }).__setV = setV;
+      return el("div", { "data-testid": "v" }, String((v as { n: number }).n));
+    };
+    const { unmount } = render(el(AgentBusProvider, { token: "t", appId: "a", instanceId: "w" }, el(Comp, null)));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    const setV = (globalThis as unknown as { __setV: (v: { n: number }) => void }).__setV;
+    // Set from inside a tool handler: origin is captured at call time, so even
+    // though the effect (and emit) runs after the flag resets, it stays agent.
+    await act(async () => {
+      clientRef.insideToolHandler = true;
+      setV({ n: 9 });
+      clientRef.insideToolHandler = false;
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    const deltas = notifySpy.mock.calls.filter((c) => c[0] === "a2g.state.delta");
+    expect(deltas.length).toBeGreaterThanOrEqual(1);
+    expect((deltas[deltas.length - 1] as Array<{ origin?: string }>)[1]).toMatchObject({ origin: "agent" });
+    unmount();
+  });
 });
 
 describe("useA2GEvent", () => {

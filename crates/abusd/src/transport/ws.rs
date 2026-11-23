@@ -240,18 +240,20 @@ async fn handle_socket(socket: WebSocket, broker: Arc<Broker>) {
         }
     });
 
-    // Heartbeat: same ping cadence as IPC (fire-and-forget notification).
+    // Heartbeat: same ping REQUEST cadence as IPC (see server::heartbeat_line —
+    // the client's `{ok:true}` answer is what keeps idle sockets off the sweep).
     let hb_broker = broker.clone();
     let hb_conn = conn_id.clone();
     let ping_interval = broker.ping_interval;
     let heartbeat = tokio::spawn(async move {
         let mut interval = tokio::time::interval(ping_interval);
+        let mut n = 0u64;
         loop {
             interval.tick().await;
-            let ping = serde_json::json!({"jsonrpc": "2.0", "method": "a2g.session.ping"});
-            if let Ok(line) = serde_json::to_string(&ping) {
-                hb_broker.send_to_conn(&hb_conn, line).await;
-            }
+            n += 1;
+            hb_broker
+                .send_to_conn(&hb_conn, crate::server::heartbeat_line(n))
+                .await;
         }
     });
 
