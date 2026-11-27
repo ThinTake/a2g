@@ -1,7 +1,8 @@
-# Testing guide — Phases 1–6
+# Testing guide — Phases 1–8
 
 Run everything from the repo root (`C:\Users\hardik\orca\projects\A2G`) in PowerShell.
 Studio has its own workspace: run its gates from `apps/studio` (§7).
+Tray has its own workspace: run its gates from `apps/tray` (§8).
 
 ## 0. One-time setup
 
@@ -211,7 +212,35 @@ the offline card + Retry — never a hang. Runbook: `specs/plan/docs/17-studio.m
 Root gates never enter `apps/studio` (separate workspace + lockfile), and
 Studio gates never touch the root lockfile.
 
-## 8. After changing `a2g-protocol`
+## 8. Tray (`apps/tray` — isolated workspace, run from `apps/tray`)
+
+```powershell
+cd apps/tray
+cargo test
+# expected: 0 failed
+#  tray-core: 25 (desktop.json load/save/fallback, IPC endpoint shape,
+#    menu render offline/frozen/live, -32007 tracking, MCP goldens +
+#    missing-token errors, fs2 lock exclusivity, restart-policy bounds +
+#    backoff, resolve fallbacks)
+
+cargo fmt --check --all
+cargo clippy --all-targets -- -D warnings
+
+cargo run -q -p agentbus-tray -- --dump-menu
+cargo run -q -p agentbus-tray -- --check-single-instance
+```
+
+Live (Windows, from the repo root): start `abusd`, then `--dump-menu`
+must print `AgentBus: 0 apps connected` (or the real count with apps
+registered) — byte-comparable to `abus apps ls`; `--print-mcp-config
+claude` must emit the `mcpServers.agentbus` JSON with the live
+`session.token` bearer against `http://127.0.0.1:4121/mcp`. If the daemon
+is down, `--dump-menu` shows the offline card with the exact endpoint —
+never a hang. The GUI itself (`agentbus-tray.exe` with no flags) needs a
+display and is verified manually, not in CI. Runbook + release/packaging
+flow: `specs/plan/docs/18-tray.md`.
+
+## 9. After changing `a2g-protocol`
 
 1. `cargo run -p a2g-protocol --bin generate-artifacts`
 2. `cargo test --workspace` (protocol + broker + drift-sensitive tests)

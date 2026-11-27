@@ -43,6 +43,8 @@ npm-debug.log*
 # Build & distribution outputs
 dist/
 build/
+# Local installer staging (populated by the tray workflow / manual iscc runs)
+apps/tray/installer/staging/
 
 # Test coverage & cache
 coverage/

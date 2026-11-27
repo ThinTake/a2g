@@ -93,11 +93,12 @@ A high-level build order to track implementation progress from MVP to full v0.2.
 
 ## Phase 8: Desktop Packaging & Ambient System Tray (`apps/tray`)
 
-- [ ] Lightweight native tray supervisor binary using `tray-icon` and `muda`
-- [ ] Single-instance mutex enforcement preventing duplicate daemon processes
-- [ ] Dynamic tray menu (real-time connected app count, Emergency Stop / Resume triggers)
-- [ ] 1-click "Copy MCP Config" clipboard generator (Claude Desktop / Cursor format)
-- [ ] OS autostart manager using `auto-launch` with settings toggle in `desktop.json`
-- [ ] Studio lifecycle orchestrator (launch on click, single-window focus raising, auto-open preference)
-- [ ] Windows installer pipeline (Inno Setup / NSIS script adding `abus` to User PATH)
-- [ ] CI workflow building signed, release-ready Windows installer artifacts
+- [x] Lightweight native tray supervisor binary using `tray-icon` and `muda`
+- [x] Single-instance mutex enforcement preventing duplicate daemon processes
+- [x] Dynamic tray menu (real-time connected app count, Emergency Stop / Resume triggers)
+- [x] 1-click "Copy MCP Config" clipboard generator (Claude Desktop / Cursor format)
+- [x] OS autostart manager using `auto-launch` with settings toggle in `desktop.json`
+- [x] Studio lifecycle orchestrator (launch on click, single-window focus raising, auto-open preference)
+- [x] Windows installer pipeline (Inno Setup script adding `abus` to User PATH)
+- [x] CI workflow building unsigned, SHA256-published Windows installer artifacts
+  (signing via signtool / Azure Trusted Signing is a follow-up)
