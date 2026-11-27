@@ -1,0 +1,18 @@
+[package]
+name = "tauri-plugin-agentbus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Official Tauri v2 plugin for AgentBus & A2G protocol"
+
+[dependencies]
+a2g-protocol = { workspace = true }
+a2g-sdk = { workspace = true }
+tauri = { version = "2", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }

@@ -63,17 +63,17 @@ A high-level build order to track implementation progress from MVP to full v0.2.
 ## Phase 7: Multi-Language SDKs (Rust & Flutter)
 
 ### Track A: Rust Native SDK (`crates/a2g-sdk`)
-- [ ] Core Rust client library connecting directly over local IPC (Unix Domain Socket / Windows Named Pipe) reusing `a2g-protocol`
-- [ ] Declarative builder and derive macros (`#[derive(A2gTool)]` / `a2g_state!`) for registering typed tools, states, and event emitters with zero boilerplate
-- [ ] State synchronization engine utilizing `json-patch` to compute and transmit RFC 6902 diffs on mutable structs
-- [ ] Trait-based Visual Synchronizer interface (`A2gVisualRenderer`) allowing native UI toolkits (egui, Iced, Slint, Rune) to hook highlight animations, reason banners, and confirmation prompts into their own render loops
-- [ ] Headless/daemon mode support for non-GUI background Rust processes that only expose semantic tools and events
+- [x] Core Rust client library connecting directly over local IPC (Unix Domain Socket / Windows Named Pipe) reusing `a2g-protocol`
+- [x] Declarative builder and derive macros (`#[derive(A2gTool)]` / `a2g_state!`) for registering typed tools, states, and event emitters with zero boilerplate
+- [x] State synchronization engine utilizing `json-patch` to compute and transmit RFC 6902 diffs on mutable structs
+- [x] Trait-based Visual Synchronizer interface (`A2gVisualRenderer`) allowing native UI toolkits (egui, Iced, Slint, Rune) to hook highlight animations, reason banners, and confirmation prompts into their own render loops
+- [x] Headless/daemon mode support for non-GUI background Rust processes that only expose semantic tools and events
 
 ### Track B: Tauri Plugin (`crates/tauri-plugin-agentbus`)
-- [ ] Official Tauri v2 plugin wrapping `crates/a2g-sdk` with direct access to Tauri's `WebviewWindow` handles
-- [ ] Native-to-Webview bridge forwarding A2G tool invocations to webview DOM elements via `@agentbus/core`
-- [ ] Bidirectional IPC multiplexing allowing the Rust backend and the frontend webview to register capabilities under the same `a2g://` instance URI
-- [ ] Window adapter implementation routing `a2g.window.*` actions directly through Tauri's window positioning and lifecycle APIs
+- [x] Official Tauri v2 plugin wrapping `crates/a2g-sdk` with direct access to Tauri's `WebviewWindow` handles
+- [x] Native-to-Webview bridge forwarding A2G tool invocations to webview DOM elements via `@agentbus/core`
+- [x] Bidirectional IPC multiplexing allowing the Rust backend and the frontend webview to register capabilities under the same `a2g://` instance URI
+- [x] Window adapter implementation routing `a2g.window.*` actions directly through Tauri's window positioning and lifecycle APIs
 
 ### Track C: Flutter / Dart SDK (`packages/agentbus_flutter`)
 - [ ] Pure Dart protocol layer (`agentbus_client`) handling JSON-RPC 2.0 framing, reconnection, and WebSocket transport (`ws://127.0.0.1:4120/v1/a2g`) with session bearer token auth
@@ -87,7 +87,7 @@ A high-level build order to track implementation progress from MVP to full v0.2.
 - [ ] Native desktop IPC transport fallback for Flutter Desktop (Windows Named Pipes via `dart:ffi` / win32, Unix Domain Sockets on macOS/Linux)
 
 ### Track D: Verification & Reference Apps
-- [ ] Minimal Tauri reference app demonstrating mixed Rust backend commands and web frontend visual highlights
+- [x] Minimal Tauri reference app demonstrating mixed Rust backend commands and web frontend visual highlights
 - [ ] Minimal Flutter Desktop reference app demonstrating `GlobalKey` target resolution, smooth scrolling, and reactive state diffing
 - [ ] End-to-end integration tests driving both apps via `abus call` and MCP
 

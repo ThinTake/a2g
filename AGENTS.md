@@ -1,7 +1,7 @@
 # AGENTS.md — AgentBus / A2G
 
 ## Status
-- Phases 1–6 are implemented and checked off in `specs/plan/agentbus_build_checklist.md`; Phase 7 (Rust SDK, Tauri plugin, Flutter SDK) is untouched roadmap, not existing code.
+- Phases 1–6 and Phase 7 (Track A: Rust Native SDK, Track B: Tauri v2 Plugin, and Minimal Tauri reference app) are implemented and checked off in `specs/plan/agentbus_build_checklist.md`; Phase 7 Track C (Flutter SDK) and Phase 8 (Tray) are roadmap.
 - Two independent Cargo workspaces + one pnpm workspace. Root gates never enter `apps/studio`, and CI (`.github/workflows/ci.yml`) has no Studio job — run Studio gates separately.
 - No repo-level `opencode.json`, `CLAUDE.md`, or `.cursor/rules`; the only other AGENTS/CLAUDE files are the vendored Rune copies under `apps/studio/vendor-rune/`.
 
@@ -14,7 +14,9 @@
 - `crates/a2g-protocol` — canonical wire types, envelopes, URI parser, error codes.
 - `crates/abusd` — broker: IPC/WS transports, router, registry, state cache, events, MCP bridges, security, Win32 windowing.
 - `crates/abus` — developer CLI (`--socket`, `--json` are global flags).
-- `packages/core` — framework-agnostic client, state sync, visual synchronizer; `packages/react` — hooks; `examples/timeline-demo` — Vite reference app.
+- `crates/a2g-sdk-macros` & `crates/a2g-sdk` — native Rust SDK: `#[derive(A2gTool)]`, client, state diffing, undo registry, visual renderer hooks.
+- `crates/tauri-plugin-agentbus` — official Tauri v2 plugin: webview DOM bridge, window management adapter, single authoritative connection multiplexing.
+- `packages/core` — framework-agnostic client, state sync, visual synchronizer, Tauri DOM bridge; `packages/react` — hooks; `examples/timeline-demo` — Vite reference app; `examples/tauri-demo` — Tauri reference app.
 - `apps/studio` — **isolated Cargo workspace** (own `Cargo.lock`, own `[patch.crates-io]` vendor table, `rust-lld` linker on MSVC): `studio-core` (no GPU: framing, store, schema forms, scenes) + `studio` (Rune GUI and headless `--list-scenes`/`--snap`/`--tree`/`--once` CLIs).
 - `apps/studio/vendor-rune/` — verbatim copy of Rune's `vendor/*` at the rev in `vendor-rune/PIN`. Never edit; its `AGENTS.md`/`CLAUDE.md` belong to Rune.
 - `schemas/` and `packages/core/src/generated/` are generated artifacts (schemars/ts-rs) — never hand-edit.

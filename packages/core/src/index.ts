@@ -12,3 +12,5 @@ export * from "./visual/overlay.js";
 export { armTakeover } from "./visual/takeover.js";
 export { a2gError } from "./protocol.js";
 export type { A2GError, CapabilityTier, ExecutionContext, SurfacePolicy, VisualMode } from "./protocol.js";
+export { TauriBridge } from "./tauri.js";
+export type { TauriBridgeOpts, TauriInvokeFn, TauriListenFn } from "./tauri.js";

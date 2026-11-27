@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/*"]
+exclude = ["apps/studio", "examples/tauri-demo/src-tauri"]
 resolver = "2"
 
 [workspace.package]
@@ -34,4 +35,11 @@ owo-colors = "4"
 axum = { version = "0.7", features = ["ws"] }
 rand = "0.8"
 hex = "0.4"
+async-trait = "0.1"
+syn = { version = "2", features = ["full", "extra-traits"] }
+quote = "1"
+proc-macro2 = "1"
 a2g-protocol = { path = "crates/a2g-protocol", version = "0.2.0" }
+a2g-sdk-macros = { path = "crates/a2g-sdk-macros", version = "0.2.0" }
+a2g-sdk = { path = "crates/a2g-sdk", version = "0.2.0" }
+tauri-plugin-agentbus = { path = "crates/tauri-plugin-agentbus", version = "0.2.0" }

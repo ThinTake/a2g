@@ -43,6 +43,8 @@ npm-debug.log*
 # Build & distribution outputs
 dist/
 build/
+**/src-tauri/target/
+**/src-tauri/gen/
 
 # Test coverage & cache
 coverage/

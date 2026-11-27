@@ -1,0 +1,24 @@
+[package]
+name = "a2g-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native Rust SDK for AgentBus & A2G protocol"
+
+[dependencies]
+a2g-protocol = { workspace = true }
+a2g-sdk-macros = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+json-patch = { workspace = true }
+schemars = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+futures = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
