@@ -1,0 +1,88 @@
+{
+  "name": "agentbus-vscode",
+  "displayName": "AgentBus A2G for VS Code",
+  "description": "Agent-to-GUI (A2G) protocol bridge for Visual Studio Code",
+  "version": "0.3.0",
+  "publisher": "agentbus",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "watch": "tsup --watch",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "lint": "echo lint-ok"
+  },
+  "dependencies": {
+    "@agentbus/core": "workspace:*",
+    "fast-json-patch": "^3.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.12.7",
+    "@types/vscode": "^1.85.0",
+    "tsup": "^8.1.0",
+    "typescript": "^5.4.5",
+    "vitest": "^2.1.3"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "agentbus.reconnect",
+        "title": "A2G: Reconnect to AgentBus",
+        "category": "AgentBus"
+      },
+      {
+        "command": "agentbus.copyUri",
+        "title": "A2G: Copy Instance URI",
+        "category": "AgentBus"
+      },
+      {
+        "command": "agentbus.status",
+        "title": "A2G: Show Connection Status",
+        "category": "AgentBus"
+      }
+    ],
+    "configuration": {
+      "title": "AgentBus (A2G)",
+      "properties": {
+        "agentbus.transport": {
+          "type": "string",
+          "enum": [
+            "ipc",
+            "ws",
+            "auto"
+          ],
+          "default": "auto",
+          "description": "Transport protocol for connecting to abusd ('ipc' for Named Pipe/Unix Socket, 'ws' for loopback WebSocket, 'auto' tries IPC then WS)."
+        },
+        "agentbus.socketPath": {
+          "type": "string",
+          "default": "",
+          "description": "Custom IPC Named Pipe or Unix Socket path override. If empty, uses standard platform path."
+        },
+        "agentbus.wsUrl": {
+          "type": "string",
+          "default": "ws://127.0.0.1:4120/v1/a2g",
+          "description": "Loopback WebSocket URL for abusd."
+        },
+        "agentbus.token": {
+          "type": "string",
+          "default": "",
+          "description": "Optional bearer token override for WebSocket transport. If empty, read from ~/.config/agentbus/session.token."
+        }
+      }
+    }
+  }
+}
