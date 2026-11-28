@@ -44,6 +44,12 @@ pub trait WindowDispatchDelegate: Send + Sync + 'static {
     ) -> Result<serde_json::Value, A2gSdkError>;
 }
 
+/// Optional screen-space locate delegate hook (used by Tauri plugin WebviewBridge, §11.1).
+#[async_trait::async_trait]
+pub trait UiLocateDelegate: Send + Sync + 'static {
+    async fn locate_ui(&self, params: UiLocateParams) -> Result<UiLocateResult, A2gSdkError>;
+}
+
 /// Builder for constructing an `A2gClient`.
 pub struct A2gClientBuilder {
     app_id: String,
@@ -144,6 +150,7 @@ impl A2gClientBuilder {
             human_preemption_flag: Arc::new(AtomicBool::new(false)),
             outbound_tx: Arc::new(RwLock::new(None)),
             window_delegate: Arc::new(RwLock::new(None)),
+            locate_delegate: Arc::new(RwLock::new(None)),
             seq: Arc::new(AtomicU64::new(1)),
             running: Arc::new(AtomicBool::new(false)),
             has_registered: Arc::new(AtomicBool::new(false)),
@@ -172,6 +179,7 @@ pub struct A2gClient {
     human_preemption_flag: Arc<AtomicBool>,
     outbound_tx: Arc<RwLock<Option<mpsc::UnboundedSender<String>>>>,
     window_delegate: Arc<RwLock<Option<Arc<dyn WindowDispatchDelegate>>>>,
+    locate_delegate: Arc<RwLock<Option<Arc<dyn UiLocateDelegate>>>>,
     seq: Arc<AtomicU64>,
     running: Arc<AtomicBool>,
     has_registered: Arc<AtomicBool>,
@@ -195,6 +203,12 @@ impl A2gClient {
     /// Attaches an optional window delegate (e.g. for Tauri plugin window handling).
     pub async fn set_window_delegate(&self, delegate: Arc<dyn WindowDispatchDelegate>) {
         let mut d = self.window_delegate.write().await;
+        *d = Some(delegate);
+    }
+
+    /// Attaches an optional UI locate delegate (e.g. Tauri Webview DOM locate, §11.1).
+    pub async fn set_locate_delegate(&self, delegate: Arc<dyn UiLocateDelegate>) {
+        let mut d = self.locate_delegate.write().await;
         *d = Some(delegate);
     }
 
@@ -531,6 +545,7 @@ impl A2gClient {
             "a2g.tool.invoke" => self.handle_tool_invoke(req.id, params_val).await,
             "a2g.tool.undo" => self.handle_tool_undo(req.id, params_val).await,
             "a2g.state.snapshot" => self.handle_state_snapshot(req.id, params_val).await,
+            "a2g.ui.locate" => self.handle_ui_locate(req.id, params_val).await,
             "a2g.window.snap" => {
                 let delegate = self.window_delegate.read().await.clone();
                 if let Some(del) = delegate {
@@ -862,6 +877,49 @@ impl A2gClient {
                     RpcError::element_not_mounted(format!("State not mounted: {}", params.uri)),
                 ))
                 .await;
+            }
+        }
+    }
+
+    async fn handle_ui_locate(&self, id: RpcId, params_val: serde_json::Value) {
+        let params: UiLocateParams = match serde_json::from_value(params_val) {
+            Ok(p) => p,
+            Err(e) => {
+                self.send_raw(&RpcResponse::err(id, RpcError::new(-32602, e.to_string())))
+                    .await;
+                return;
+            }
+        };
+
+        let delegate = self.locate_delegate.read().await.clone();
+        let res = if let Some(del) = delegate {
+            del.locate_ui(params.clone()).await
+        } else {
+            self.visual_renderer
+                .locate(
+                    &params.target,
+                    params.arguments.as_ref(),
+                    params.scroll_into_view,
+                )
+                .await
+        };
+
+        match res {
+            Ok(mut locate_res) => {
+                if locate_res.target_rect.is_some() && locate_res.cursor_hint.is_none() {
+                    let tools = self.tools.read().await;
+                    if let Some(t) = tools.get(&params.target) {
+                        locate_res.cursor_hint = t.schema().default_cursor_hint;
+                    }
+                }
+                self.send_raw(&RpcResponse::ok(
+                    id,
+                    serde_json::to_value(locate_res).unwrap_or_default(),
+                ))
+                .await;
+            }
+            Err(e) => {
+                self.send_raw(&RpcResponse::err(id, e.to_rpc_error())).await;
             }
         }
     }

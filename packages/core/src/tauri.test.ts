@@ -75,6 +75,24 @@ describe("TauriBridge", () => {
     await undoHandler!({ payload: { toolName: "editor.set_text" } });
     expect(executedText).toBe("undone");
 
+    // Simulate agentbus://locate-ui event (§11.1, v0.3.0)
+    const locateHandler = eventListeners.get("agentbus://locate-ui");
+    expect(locateHandler).toBeDefined();
+    await locateHandler!({
+      payload: {
+        requestId: "loc-1",
+        target: "a2g://tauri.demo/main/tools/editor.set_text",
+        scrollIntoView: false,
+      },
+    });
+    expect(fakeInvoke).toHaveBeenCalledWith(
+      "plugin:agentbus|complete_ui_locate",
+      expect.objectContaining({
+        requestId: "loc-1",
+        result: expect.objectContaining({ targetRect: null, reason: "no_visual_target" }),
+      }),
+    );
+
     bridge.destroy();
   });
 });

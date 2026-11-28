@@ -1,9 +1,10 @@
 // TauriBridge: Native-to-Webview bridge for Tauri v2 apps (§10, §13).
 
 import type { ToolDesc } from "./capabilities.js";
+import { locateDomElement } from "./visual/locate.js";
 import { executeWithVisual, type TierOpt } from "./visual/synchronizer.js";
 import { showUndoToast } from "./visual/overlay.js";
-import type { VisualMode } from "./protocol.js";
+import type { CursorHint, VisualMode } from "./protocol.js";
 
 export interface TauriInvokeFn {
   (cmd: string, args?: Record<string, unknown> | undefined): Promise<unknown>;
@@ -23,7 +24,9 @@ export interface RegisteredWebviewTool {
   handler: (args: unknown, ctx: { signal: AbortSignal }) => Promise<unknown>;
   tier: TierOpt;
   visualMode: VisualMode;
+  defaultCursorHint?: CursorHint | undefined;
   target: HTMLElement | null;
+  locateTarget?: ((args: unknown) => HTMLElement | null) | undefined;
   makeUndo?: ((args: unknown) => (() => void | Promise<void>) | undefined) | undefined;
 }
 
@@ -71,8 +74,9 @@ export class TauriBridge {
       const execMode = p.visualMode ?? tool.visualMode;
 
       try {
+        const resolvedTarget = tool.locateTarget ? tool.locateTarget(p.arguments) : tool.target;
         const { value, effectiveVisualMode } = await executeWithVisual({
-          target: tool.target,
+          target: resolvedTarget,
           visualMode: execMode,
           reason: p.reason,
           tier: tool.tier,
@@ -135,7 +139,29 @@ export class TauriBridge {
       }
     });
 
-    this.unlistenFns.push(unlistenInvoke, unlistenUndo);
+    const unlistenLocate = await this.listen("agentbus://locate-ui", async (ev) => {
+      const p = ev.payload as {
+        requestId: string;
+        target: string;
+        arguments?: unknown;
+        scrollIntoView?: boolean;
+      };
+      const toolName = p.target.includes("/tools/")
+        ? (p.target.split("/tools/").pop() ?? p.target)
+        : p.target;
+      const tool = this.tools.get(toolName) ?? this.tools.get(p.target);
+      const el = tool ? (tool.locateTarget ? tool.locateTarget(p.arguments) : tool.target) : null;
+      const result = await locateDomElement(el, {
+        scrollIntoView: p.scrollIntoView,
+        cursorHint: tool?.defaultCursorHint,
+      });
+      await this.invoke("plugin:agentbus|complete_ui_locate", {
+        requestId: p.requestId,
+        result,
+      });
+    });
+
+    this.unlistenFns.push(unlistenInvoke, unlistenUndo, unlistenLocate);
   }
 
   registerTool(
@@ -145,8 +171,10 @@ export class TauriBridge {
       description?: string;
       tier?: TierOpt;
       visualMode?: VisualMode;
+      defaultCursorHint?: CursorHint;
       undoable?: boolean;
       target?: HTMLElement | null;
+      locateTarget?: (args: unknown) => HTMLElement | null;
       makeUndo?: (args: unknown) => (() => void | Promise<void>) | undefined;
     },
   ): void {
@@ -159,6 +187,7 @@ export class TauriBridge {
       description: opts?.description ?? name,
       tier,
       defaultVisualMode: visualMode,
+      ...(opts?.defaultCursorHint !== undefined ? { defaultCursorHint: opts.defaultCursorHint } : {}),
       executionMode: "sync",
       undoable: opts?.undoable ?? false,
       inputSchema: { type: "object" },
@@ -169,7 +198,9 @@ export class TauriBridge {
       handler,
       tier,
       visualMode,
+      defaultCursorHint: opts?.defaultCursorHint,
       target: opts?.target ?? null,
+      locateTarget: opts?.locateTarget,
       makeUndo: opts?.makeUndo,
     });
 

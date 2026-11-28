@@ -19,12 +19,12 @@ pub async fn daemon_status(client: &mut BusClient, endpoint: &str, as_json: bool
     if as_json {
         crate::output::print_json_raw(&serde_json::json!({
             "ok": ok,
-            "brokerVersion": "0.2.0",
+            "brokerVersion": a2g_protocol::PROTOCOL_VERSION,
             "socketPath": endpoint,
             "appCount": count,
         }));
     } else {
-        println!("brokerVersion: 0.2.0");
+        println!("brokerVersion: {}", a2g_protocol::PROTOCOL_VERSION);
         println!("socketPath: {endpoint}");
         println!("ok: {}", if ok { "yes" } else { "no" });
         println!("appCount: {count}");

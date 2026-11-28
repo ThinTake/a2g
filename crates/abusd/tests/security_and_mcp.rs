@@ -82,6 +82,7 @@ fn manifest(app_id: &str, instance: &str, focused: bool, extra_tool: bool) -> Ap
         description: "seek".into(),
         tier: CapabilityTier::Mutate,
         default_visual_mode: VisualMode::Telegraph,
+        default_cursor_hint: None,
         execution_mode: Some(ExecutionMode::Sync),
         undoable: true,
         target_element_hint: None,
@@ -95,6 +96,7 @@ fn manifest(app_id: &str, instance: &str, focused: bool, extra_tool: bool) -> Ap
             description: "delete".into(),
             tier: CapabilityTier::Destructive,
             default_visual_mode: VisualMode::Confirm,
+            default_cursor_hint: None,
             execution_mode: Some(ExecutionMode::Sync),
             undoable: false,
             target_element_hint: None,
@@ -631,6 +633,8 @@ async fn mcp_http_auth_matrix_and_stdio_parity() {
             "agentbus_undo_action",
             "agentbus_read_state",
             "agentbus_arrange_workspace",
+            "agentbus_cursor_gesture",
+            "agentbus_recording",
         ]
     );
     // Batch → -32600, unknown method → -32601.
@@ -700,7 +704,7 @@ async fn tier2_focused_tools_mirroring_and_calls() {
     )
     .await
     .unwrap();
-    assert_eq!(off["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(off["result"]["tools"].as_array().unwrap().len(), 8);
 
     // Flag on: A's 2 tools projected, B's hidden (unfocused).
     let on = dispatch_mcp(

@@ -35,6 +35,10 @@ struct Args {
     /// Also honored via AGENTBUS_NO_HOTKEY=1.
     #[arg(long)]
     no_hotkey: bool,
+    /// Enable 2-phase synthetic cursor choreography (Locate -> Animate -> Execute) on `a2g.tool.invoke`.
+    /// Also honored via AGENTBUS_CURSOR_MODE=1.
+    #[arg(long)]
+    cursor_mode: bool,
     /// Also expose `abusd mcp` subcommand form (same embedded bridge in Phase 1).
     #[command(subcommand)]
     command: Option<Command>,
@@ -66,6 +70,13 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let mcp_mode = args.mcp_stdio || matches!(args.command, Some(Command::Mcp));
     let broker = Broker::new();
+    if args.cursor_mode
+        || std::env::var("AGENTBUS_CURSOR_MODE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    {
+        broker.set_cursor_mode(true);
+    }
 
     // --- Phase 4 wiring: audit logger + policy (all modes incl. MCP stdio).
     let audit_path = abusd::security::default_audit_path();

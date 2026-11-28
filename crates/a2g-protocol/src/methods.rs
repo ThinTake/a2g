@@ -525,3 +525,306 @@ impl DeferredResult {
         }
     }
 }
+
+// ---------- a2g.ui.locate (§11.1, v0.3.0) ----------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct UiLocateParams {
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "unknown")]
+    pub arguments: Option<serde_json::Value>,
+    #[serde(default = "default_true", rename = "scrollIntoView")]
+    pub scroll_into_view: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct UiLocateResult {
+    #[serde(rename = "targetRect")]
+    pub target_rect: Option<crate::window::LogicalRect>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "cursorHint"
+    )]
+    pub cursor_hint: Option<crate::manifest::CursorHint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+// ---------- a2g.cursor.gesture (§11.3, v0.3.0) ----------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct CursorKeyframe {
+    #[serde(rename = "offsetMs")]
+    pub offset_ms: u64,
+    pub x: f64,
+    pub y: f64,
+    #[serde(default = "default_one")]
+    pub scale: f64,
+    #[serde(default)]
+    pub pressed: bool,
+    #[serde(default)]
+    pub ripple: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "inkTrail")]
+    pub ink_trail: Option<bool>,
+}
+
+fn default_one() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct CursorGestureParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    pub gesture: crate::manifest::CursorGestureType,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "targetRect"
+    )]
+    pub target_rect: Option<crate::window::LogicalRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "fromRect")]
+    pub from_rect: Option<crate::window::LogicalRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "toRect")]
+    pub to_rect: Option<crate::window::LogicalRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loops: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "durationMs"
+    )]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "paddingPx")]
+    pub padding_px: Option<f64>,
+    #[serde(default, rename = "inkTrail")]
+    pub ink_trail: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "cursorHint"
+    )]
+    pub cursor_hint: Option<crate::manifest::CursorHint>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "agentId")]
+    pub agent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct CursorGestureResult {
+    pub performed: bool,
+    pub gesture: crate::manifest::CursorGestureType,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "targetRect"
+    )]
+    pub target_rect: Option<crate::window::LogicalRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "toRect")]
+    pub to_rect: Option<crate::window::LogicalRect>,
+    #[serde(rename = "durationMs")]
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyframes: Vec<CursorKeyframe>,
+}
+
+// ---------- a2g.recording.* & recording.timeline.json (§11.4, v0.3.0) ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum CursorRenderMode {
+    PostComposite,
+    LiveOverlay,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct RecordingStartParams {
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "displayId")]
+    pub display_id: Option<String>,
+    #[serde(rename = "outputPath")]
+    pub output_path: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "cursorRenderMode"
+    )]
+    pub cursor_render_mode: Option<CursorRenderMode>,
+    #[serde(default = "default_true", rename = "autoZoom")]
+    pub auto_zoom: bool,
+    #[serde(default = "default_true", rename = "trimDeadAir")]
+    pub trim_dead_air: bool,
+    #[serde(default = "default_true", rename = "pruneUndoneActions")]
+    pub prune_undone_actions: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct RecordingStartResult {
+    #[serde(rename = "recordingId")]
+    pub recording_id: String,
+    #[serde(rename = "startedAtUnixMs")]
+    pub started_at_unix_ms: i64,
+    pub display: crate::window::DisplayInfo,
+    #[serde(rename = "outputPath")]
+    pub output_path: String,
+    #[serde(rename = "cursorRenderMode")]
+    pub cursor_render_mode: CursorRenderMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct RecordingMarkChapterParams {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "offsetMs")]
+    pub offset_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct RecordingMarkChapterResult {
+    #[serde(rename = "recordingId")]
+    pub recording_id: String,
+    #[serde(rename = "offsetMs")]
+    pub offset_ms: u64,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct RecordingStatusResult {
+    pub active: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "recordingId"
+    )]
+    pub recording_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "elapsedMs")]
+    pub elapsed_ms: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "outputPath"
+    )]
+    pub output_path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "eventCount"
+    )]
+    pub event_count: Option<usize>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "chapterCount"
+    )]
+    pub chapter_count: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct RecordingStopParams {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "recordingId"
+    )]
+    pub recording_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct RecordingStopResult {
+    #[serde(rename = "outputPath")]
+    pub output_path: String,
+    #[serde(rename = "timelinePath")]
+    pub timeline_path: String,
+    #[serde(rename = "durationMs")]
+    pub duration_ms: u64,
+    #[serde(rename = "trimmedDeadAirMs")]
+    pub trimmed_dead_air_ms: u64,
+    #[serde(rename = "prunedActionCount")]
+    pub pruned_action_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ToolActionOutcome {
+    Completed,
+    Failed,
+    Undone,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum TimelineEvent {
+    ToolAction {
+        #[serde(rename = "actionId")]
+        action_id: String,
+        #[serde(rename = "targetUri")]
+        target_uri: String,
+        #[serde(rename = "startOffsetMs")]
+        start_offset_ms: u64,
+        #[serde(rename = "endOffsetMs")]
+        end_offset_ms: u64,
+        #[serde(rename = "targetRect")]
+        target_rect: Option<crate::window::LogicalRect>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "cursorHint"
+        )]
+        cursor_hint: Option<crate::manifest::CursorHint>,
+        #[serde(rename = "cursorGesture")]
+        cursor_gesture: crate::manifest::CursorGestureType,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        outcome: ToolActionOutcome,
+    },
+    CursorGesture {
+        #[serde(rename = "startOffsetMs")]
+        start_offset_ms: u64,
+        #[serde(rename = "endOffsetMs")]
+        end_offset_ms: u64,
+        gesture: crate::manifest::CursorGestureType,
+        #[serde(rename = "targetRect")]
+        target_rect: crate::window::LogicalRect,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "toRect")]
+        to_rect: Option<crate::window::LogicalRect>,
+        #[serde(rename = "inkTrail")]
+        ink_trail: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    Chapter {
+        #[serde(rename = "offsetMs")]
+        offset_ms: u64,
+        title: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export)]
+pub struct RecordingTimelineSidecar {
+    #[serde(rename = "recordingId")]
+    pub recording_id: String,
+    #[serde(rename = "startedAtUnixMs")]
+    pub started_at_unix_ms: i64,
+    pub display: crate::window::DisplayInfo,
+    pub fps: u32,
+    pub events: Vec<TimelineEvent>,
+}

@@ -1,11 +1,14 @@
 // Batched a2g.capabilities.patch emitter.
 // Mounting a React tree with N tools must send 1 patch, not N (microtask debounce).
 
+import type { CursorHint } from "./protocol.js";
+
 export interface ToolDesc {
   name: string;
   description: string;
   tier: string;
   defaultVisualMode: string;
+  defaultCursorHint?: CursorHint | undefined;
   executionMode?: string;
   undoable: boolean;
   targetElementHint?: string | null;

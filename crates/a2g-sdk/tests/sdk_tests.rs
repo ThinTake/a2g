@@ -373,3 +373,44 @@ async fn test_inbound_dispatch_and_destructive_escalation() {
     assert_eq!(preempt_val["error"]["code"], -32010);
     assert_eq!(preempt_val["error"]["message"], "HumanPreempted");
 }
+
+#[derive(A2gTool)]
+#[a2g(
+    name = "test.point_tool",
+    tier = "mutate",
+    default_cursor_hint = "pointer",
+    visual_mode = "telegraph"
+)]
+struct PointTool;
+
+#[tokio::test]
+async fn test_ui_locate_graceful_null_fallback_and_cursor_hint() {
+    assert_eq!(
+        PointTool::tool_schema().default_cursor_hint,
+        Some(a2g_sdk::protocol::CursorHint::Pointer)
+    );
+    let client = A2gClient::builder("com.example.locate", "win-1").build();
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+    client.set_outbound_channel(out_tx).await;
+    client
+        .register_tool_meta::<PointTool, _, _>(|_args, _ctx| async {
+            ToolOutput::json(serde_json::json!({"ok": true}))
+        })
+        .await;
+
+    let locate_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": "loc-1",
+        "method": "a2g.ui.locate",
+        "params": {
+            "target": "a2g://com.example.locate/win-1/tools/test.point_tool",
+            "scrollIntoView": true
+        }
+    });
+    client.handle_inbound_line(&locate_req.to_string()).await;
+    let reply = out_rx.recv().await.expect("locate reply expected");
+    let val: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(val["id"], "loc-1");
+    assert!(val["result"]["targetRect"].is_null());
+    assert_eq!(val["result"]["reason"], "no_visual_target");
+}

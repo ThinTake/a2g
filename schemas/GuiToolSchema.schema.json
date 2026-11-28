@@ -8,6 +8,16 @@
       ],
       "type": "string"
     },
+    "CursorHint": {
+      "enum": [
+        "default",
+        "pointer",
+        "text",
+        "grab",
+        "crosshair"
+      ],
+      "type": "string"
+    },
     "ExecutionMode": {
       "enum": [
         "sync",
@@ -27,6 +37,16 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "defaultCursorHint": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CursorHint"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "defaultVisualMode": {
       "$ref": "#/$defs/VisualMode"
     },

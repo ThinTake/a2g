@@ -4,7 +4,7 @@ use abusd::broker::Broker;
 use abusd::mcp::tools;
 
 #[test]
-fn six_meta_tools_exact_names() {
+fn eight_meta_tools_exact_names() {
     let names: Vec<_> = tools::meta_tools()
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_string())
@@ -18,6 +18,8 @@ fn six_meta_tools_exact_names() {
             "agentbus_undo_action",
             "agentbus_read_state",
             "agentbus_arrange_workspace",
+            "agentbus_cursor_gesture",
+            "agentbus_recording",
         ]
     );
 }

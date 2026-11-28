@@ -273,6 +273,7 @@ fn cmd_params(cmd: &StudioCmd) -> (&'static str, serde_json::Value) {
             .unwrap_or(a2g_protocol::ExecutionContext {
                 agent_id: "studio".into(),
                 visual_mode: None,
+                cursor_gesture: None,
                 surface_policy: None,
                 reason: None,
             });

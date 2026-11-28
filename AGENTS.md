@@ -6,8 +6,8 @@
 - No repo-level `opencode.json`, `CLAUDE.md`, or `.cursor/rules`; the only other AGENTS/CLAUDE files are the vendored Rune copies under `apps/studio/vendor-rune/`.
 
 ## Source of truth
-- The spec is the contract: `specs/A2G-Protocol-and-AgentBus-Specification.md` (`0.2.0-draft`). Verify wire naming, nullability, and semantics there before changing fields; its changelog lists v0.1 → v0.2 deltas.
-- Section index: §2.2 `a2g://` addressing, §3 transports/framing, §4–5 schemas + JSON-RPC methods, §6 state (RFC 6902), §7 events, §8 visual/HITL/concurrency, §9 MCP, §10 windowing, §11 security, §12 error codes, §13 React SDK, §14 `abus` CLI (exact commands/flags).
+- Source of truth: `specs/A2G-Protocol-and-AgentBus-Specification.md` (`0.3.0-draft`). Verify wire naming, nullability, and semantics there before changing fields; its changelog lists v0.1 → v0.2 → v0.3 deltas.
+- Section index: §2.2 `a2g://` addressing, §3 transports/framing, §4–5 schemas + JSON-RPC methods, §6 state (RFC 6902), §7 events, §8 visual/HITL/concurrency, §9 MCP, §10 windowing, §11 cursor/locate/recording, §12 security, §13 error codes, §14 React SDK, §15 `abus` CLI (exact commands/flags).
 - Wire types live only in `crates/a2g-protocol` (deliberately no tokio/OS deps). `abusd`, the CLI, and `packages/core` reuse them; never redefine them.
 
 ## Layout
@@ -44,7 +44,7 @@ pnpm -r test
 - `cli_e2e` drives the real `abus` binary while hosting the broker in-process; child commands must stay on `spawn_blocking` or the broker starves (existing pattern — keep it).
 - Window RPCs are live only on Windows; elsewhere the stub returns `-32008` with an exact message. `real_ipc` uses a named pipe on Windows and a Unix socket elsewhere. Live window moves are operator smoke, never CI.
 - `abusd` must never log to stdout — MCP stdio reserves stdout for JSON-RPC; tracing goes to stderr.
-- MCP always mounts six meta-tools; Tier-2 `app_<slug>__<tool>` mirroring requires `--expose-focused-tools`. `agentbus_undo_action` is `deferred` in the embedded bridge.
+- MCP always mounts eight meta-tools (v0.3.0: 6 base + `agentbus_cursor_gesture` + `agentbus_recording`); Tier-2 `app_<slug>__<tool>` mirroring requires `--expose-focused-tools`.
 - `cargo test` makes ts-rs write ignored `**/bindings/` files; the committed TS comes only from `generate-artifacts`.
 
 ## Runtime defaults / env
@@ -58,7 +58,7 @@ pnpm -r test
 - Framing (§3.3): IPC = compact UTF-8 NDJSON, one `0x0A`-terminated object; WS = one discrete UTF-8 text frame per object. IPC frames are capped at 16 MB (`MAX_LINE_LEN`); oversized frames disconnect.
 - Serialization (§8.3): FIFO per `canonicalInstanceUri` for `mutate`/`destructive`; `read` calls run concurrently. Human input during telegraph preempts with `-32010 HumanPreempted`.
 - `tier: "destructive"` is always forced to `visualMode: "confirm"` + `surfacePolicy: "focus_and_raise"`, regardless of caller args (§11.2).
-- Error codes are `-32001`…`-32010` (§12); v0.2 added `-32009 StateRevisionConflict` and `-32010 HumanPreempted`.
+- Error codes are `-32001`…`-32011` (§13); v0.2 added `-32009 StateRevisionConflict` and `-32010 HumanPreempted`; v0.3 added `-32011 RecordingFailed`.
 - Emergency stop freezes the broker and cancels in-flight calls with `-32007`; CLI `abus stop`/`resume` share that path.
 - Every new RPC method or lifecycle event needs a unit test in `crates/a2g-protocol` and an NDJSON-framing integration test in `crates/abusd/tests/`.
 

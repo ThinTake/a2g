@@ -1,14 +1,16 @@
 import { useEffect, useRef } from "react";
-import type { VisualMode } from "@agentbus/core";
+import type { CursorHint, VisualMode } from "@agentbus/core";
 import { useAgentBus } from "./provider.js";
 
 export interface ToolOpts<TArgs> {
   tier?: "read" | "mutate" | "destructive" | undefined;
-  /** Preferred; `defaultVisualMode` is accepted as a spec alias (§13). */
+  /** Preferred; `defaultVisualMode` is accepted as a spec alias (§14). */
   visualMode?: VisualMode | undefined;
   defaultVisualMode?: VisualMode | undefined;
+  defaultCursorHint?: CursorHint | undefined;
   description?: string | undefined;
   targetRef?: { current: HTMLElement | null } | undefined;
+  locateTarget?: ((args: TArgs) => HTMLElement | null) | undefined;
   undoable?: boolean | undefined;
   inputSchema?: Record<string, unknown> | undefined;
   outputSchema?: Record<string, unknown> | undefined;
@@ -22,7 +24,9 @@ export interface A2GToolSpec<TArgs = unknown, TResult = unknown> {
   tier?: "read" | "mutate" | "destructive" | undefined;
   defaultVisualMode?: VisualMode | undefined;
   visualMode?: VisualMode | undefined;
+  defaultCursorHint?: CursorHint | undefined;
   targetRef?: { current: HTMLElement | null } | undefined;
+  locateTarget?: ((args: TArgs) => HTMLElement | null) | undefined;
   inputSchema?: Record<string, unknown> | undefined;
   outputSchema?: Record<string, unknown> | undefined;
   executionMode?: string | undefined;
@@ -89,11 +93,20 @@ export function useA2GTool<TArgs = unknown, TResult = unknown>(
         ...(o.visualMode !== undefined || o.defaultVisualMode !== undefined
           ? { visualMode: (o.visualMode ?? o.defaultVisualMode) as VisualMode }
           : { visualMode: visualMode as VisualMode }),
+        ...(o.defaultCursorHint !== undefined ? { defaultCursorHint: o.defaultCursorHint } : {}),
         ...(o.executionMode !== undefined ? { executionMode: o.executionMode } : {}),
         ...(o.undoable !== undefined ? { undoable: o.undoable } : {}),
         ...(o.inputSchema !== undefined ? { inputSchema: o.inputSchema } : {}),
         ...(o.outputSchema !== undefined ? { outputSchema: o.outputSchema } : {}),
         target: o.targetRef?.current ?? null,
+        ...(o.locateTarget !== undefined || o.targetRef !== undefined
+          ? {
+              locateTarget: (args: unknown) =>
+                optsRef.current.locateTarget
+                  ? optsRef.current.locateTarget(args as TArgs)
+                  : (optsRef.current.targetRef?.current ?? null),
+            }
+          : {}),
         ...(o.makeUndo !== undefined ? { makeUndo: o.makeUndo as (args: unknown) => (() => void | Promise<void>) | undefined } : {}),
       },
     );

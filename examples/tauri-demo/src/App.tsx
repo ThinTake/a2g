@@ -35,6 +35,7 @@ export function App(): React.JSX.Element {
           description: "Updates the main workspace headline with visual highlight",
           tier: "mutate",
           visualMode: "telegraph",
+          defaultCursorHint: "pointer",
           target: headlineRef.current,
         },
       );

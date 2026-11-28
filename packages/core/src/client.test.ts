@@ -281,4 +281,58 @@ describe("A2GClient", () => {
     expect(document.getElementById("agentbus-visual-root")).not.toBeNull();
     await client.close();
   });
+
+  it("handles a2g.ui.locate with dynamic locateTarget, screen coordinates, and null fallback", async () => {
+    const { client, getWs } = makeClient();
+    await client.connect();
+    const ws = getWs();
+    if (!ws) throw new Error("no ws");
+
+    const rowEl = {
+      getBoundingClientRect: () => ({ left: 40, top: 60, right: 180, bottom: 96, width: 140, height: 36 }),
+      scrollIntoView: vi.fn(),
+    } as unknown as HTMLElement;
+
+    client.registerTool("timeline.seek", async () => ({ ok: true }), {
+      tier: "mutate",
+      defaultCursorHint: "pointer",
+      locateTarget: (args) => ((args as { timestampMs?: number })?.timestampMs === 2400 ? rowEl : null),
+    });
+    client.registerTool("backend.headless", async () => ({ ok: true }), { tier: "read" });
+
+    ws.peer(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: "loc-hit",
+        method: "a2g.ui.locate",
+        params: {
+          target: "a2g://studio.j2v.editor/win-1/tools/timeline.seek",
+          arguments: { timestampMs: 2400 },
+          scrollIntoView: true,
+        },
+      }),
+    );
+    ws.peer(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: "loc-miss",
+        method: "a2g.ui.locate",
+        params: {
+          target: "a2g://studio.j2v.editor/win-1/tools/backend.headless",
+          scrollIntoView: false,
+        },
+      }),
+    );
+
+    await new Promise((r) => setTimeout(r, 20));
+    const replies = ws.sent.map((s) => JSON.parse(s) as { id?: string; result?: { targetRect?: { width: number } | null; cursorHint?: string; reason?: string } });
+    const hit = replies.find((r) => r.id === "loc-hit");
+    const miss = replies.find((r) => r.id === "loc-miss");
+    expect(hit?.result?.targetRect?.width).toBe(140);
+    expect(hit?.result?.cursorHint).toBe("pointer");
+    expect(miss?.result?.targetRect).toBeNull();
+    expect(miss?.result?.reason).toBe("no_visual_target");
+
+    await client.close();
+  });
 });

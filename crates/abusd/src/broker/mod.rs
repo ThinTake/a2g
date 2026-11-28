@@ -38,6 +38,8 @@ pub struct Broker {
     pub pending_invokes: DashMap<String, PendingInvoke>,
     /// snapshot request id -> uri (broker waiting on app)
     pub pending_snapshots: DashMap<String, PendingSnapshot>,
+    /// locate request id -> oneshot responder for `a2g.ui.locate` (500ms timeout, v0.3.0)
+    pub pending_locates: DashMap<String, oneshot::Sender<Result<UiLocateResult, RpcError>>>,
     /// canonical instance -> LIFO undo stack
     pub undo_stacks: DashMap<String, Vec<UndoEntry>>,
     /// snapshot id -> pre-tile window geometries (Phase 5)
@@ -57,6 +59,12 @@ pub struct Broker {
     pub frozen: std::sync::atomic::AtomicBool,
     /// While true, event dispatches are buffered, not delivered (M4.3).
     pub events_paused: std::sync::atomic::AtomicBool,
+    /// Synthetic cursor 2-phase handshake flag (§11.2, v0.3.0).
+    pub cursor_mode: std::sync::atomic::AtomicBool,
+    /// Last tracked synthetic cursor position in global DIPs (§11.2).
+    pub last_cursor_pos: tokio::sync::Mutex<(f64, f64)>,
+    /// Active hybrid screen recording & timeline sidecar manager (§11.4, v0.3.0).
+    pub recording: crate::recording::RecordingManager,
     /// Declarative policy rules (M4.2). Read-heavy, reloaded atomically.
     pub policy: Arc<tokio::sync::RwLock<crate::broker::policy::Policy>>,
     /// MCP SSE fan-out for `notifications/tools/list_changed` (M4.4).
@@ -108,6 +116,7 @@ impl Broker {
             states: DashMap::new(),
             pending_invokes: DashMap::new(),
             pending_snapshots: DashMap::new(),
+            pending_locates: DashMap::new(),
             undo_stacks: DashMap::new(),
             snapshots: crate::window::SnapshotStore::new(),
             subs: DashMap::new(),
@@ -118,6 +127,9 @@ impl Broker {
             audit_logger: std::sync::RwLock::new(None),
             frozen: std::sync::atomic::AtomicBool::new(false),
             events_paused: std::sync::atomic::AtomicBool::new(false),
+            cursor_mode: std::sync::atomic::AtomicBool::new(false),
+            last_cursor_pos: tokio::sync::Mutex::new((0.0, 0.0)),
+            recording: crate::recording::RecordingManager::new(),
             policy: Arc::new(tokio::sync::RwLock::new(
                 crate::broker::policy::Policy::default_open(),
             )),
@@ -140,6 +152,16 @@ impl Broker {
     /// Emergency-stop flag (M4.3).
     pub fn is_frozen(&self) -> bool {
         self.frozen.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Synthetic cursor 2-phase execution flag (§11.2).
+    pub fn is_cursor_mode(&self) -> bool {
+        self.cursor_mode.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn set_cursor_mode(&self, enabled: bool) {
+        self.cursor_mode
+            .store(enabled, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Transport trust tag for a connection (defaults to `"attested_local"`).
@@ -283,6 +305,7 @@ impl Default for Broker {
             states: DashMap::new(),
             pending_invokes: DashMap::new(),
             pending_snapshots: DashMap::new(),
+            pending_locates: DashMap::new(),
             undo_stacks: DashMap::new(),
             snapshots: crate::window::SnapshotStore::new(),
             subs: DashMap::new(),
@@ -293,6 +316,9 @@ impl Default for Broker {
             audit_logger: std::sync::RwLock::new(None),
             frozen: std::sync::atomic::AtomicBool::new(false),
             events_paused: std::sync::atomic::AtomicBool::new(false),
+            cursor_mode: std::sync::atomic::AtomicBool::new(false),
+            last_cursor_pos: tokio::sync::Mutex::new((0.0, 0.0)),
+            recording: crate::recording::RecordingManager::new(),
             policy: Arc::new(tokio::sync::RwLock::new(
                 crate::broker::policy::Policy::default_open(),
             )),

@@ -34,6 +34,16 @@
       ],
       "type": "string"
     },
+    "CursorHint": {
+      "enum": [
+        "default",
+        "pointer",
+        "text",
+        "grab",
+        "crosshair"
+      ],
+      "type": "string"
+    },
     "EventTopicSchema": {
       "properties": {
         "defaultDebounceMs": {
@@ -68,6 +78,16 @@
     },
     "GuiToolSchema": {
       "properties": {
+        "defaultCursorHint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CursorHint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "defaultVisualMode": {
           "$ref": "#/$defs/VisualMode"
         },

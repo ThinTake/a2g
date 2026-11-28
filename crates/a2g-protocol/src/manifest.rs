@@ -5,7 +5,7 @@ use ts_rs::TS;
 use crate::window::WindowGeometryState;
 
 /// Spec version string.
-pub const PROTOCOL_VERSION: &str = "0.2.0";
+pub const PROTOCOL_VERSION: &str = "0.3.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "snake_case")]
@@ -51,6 +51,29 @@ pub enum ExecutionMode {
     AsyncJob,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum CursorHint {
+    Default,
+    Pointer,
+    Text,
+    Grab,
+    Crosshair,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum CursorGestureType {
+    None,
+    Hover,
+    Click,
+    Circle,
+    Underline,
+    Drag,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[ts(export)]
 pub struct GuiToolSchema {
@@ -59,6 +82,12 @@ pub struct GuiToolSchema {
     pub tier: CapabilityTier,
     #[serde(rename = "defaultVisualMode")]
     pub default_visual_mode: VisualMode,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "defaultCursorHint"
+    )]
+    pub default_cursor_hint: Option<CursorHint>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -125,6 +154,12 @@ pub struct ExecutionContext {
         rename = "visualMode"
     )]
     pub visual_mode: Option<VisualMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "cursorGesture"
+    )]
+    pub cursor_gesture: Option<CursorGestureType>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

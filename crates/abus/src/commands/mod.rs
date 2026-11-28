@@ -1,8 +1,10 @@
 pub mod apps;
 pub mod audit;
 pub mod call;
+pub mod cursor;
 pub mod daemon;
 pub mod emergency;
 pub mod events;
+pub mod recording;
 pub mod state;
 pub mod workspace;

@@ -40,6 +40,7 @@ async fn run(cli: Cli, endpoint: &str, as_json: bool) -> i32 {
             target_uri,
             args,
             visual,
+            cursor,
             surface,
             reason,
             agent_id,
@@ -51,6 +52,7 @@ async fn run(cli: Cli, endpoint: &str, as_json: bool) -> i32 {
                 &target_uri,
                 &args,
                 visual.as_ref().map(|v| v.as_str()),
+                cursor.as_ref().map(|c| c.as_str()),
                 surface.as_ref().map(|s| s.as_str()),
                 reason.as_deref(),
                 &agent_id,
@@ -161,6 +163,67 @@ async fn run(cli: Cli, endpoint: &str, as_json: bool) -> i32 {
             WorkspaceCommand::Snapshots => {
                 commands::workspace::workspace_snapshots(&mut client, as_json).await
             }
+        },
+        Commands::Cursor { command } => match command {
+            CursorCommand::Gesture {
+                target,
+                gesture_type,
+                target_rect,
+                from_rect,
+                to_rect,
+                loops,
+                duration_ms,
+                padding_px,
+                ink_trail,
+                reason,
+            } => {
+                commands::cursor::gesture(
+                    &mut client,
+                    target,
+                    gesture_type.as_str(),
+                    target_rect,
+                    from_rect,
+                    to_rect,
+                    loops,
+                    duration_ms,
+                    padding_px,
+                    ink_trail,
+                    reason,
+                    as_json,
+                )
+                .await
+            }
+        },
+        Commands::Record { command } => match command {
+            RecordCommand::Start {
+                output,
+                display,
+                cursor_render_mode,
+                auto_zoom,
+                trim_dead_air,
+                prune_undone_actions,
+                fps,
+            } => {
+                commands::recording::start(
+                    &mut client,
+                    &output,
+                    display,
+                    cursor_render_mode.as_ref().map(|m| m.as_str()),
+                    auto_zoom,
+                    trim_dead_air,
+                    prune_undone_actions,
+                    fps,
+                    as_json,
+                )
+                .await
+            }
+            RecordCommand::Chapter { title, offset_ms } => {
+                commands::recording::chapter(&mut client, &title, offset_ms, as_json).await
+            }
+            RecordCommand::Stop { recording_id } => {
+                commands::recording::stop(&mut client, recording_id, as_json).await
+            }
+            RecordCommand::Status => commands::recording::status(&mut client, as_json).await,
         },
     };
     match out {

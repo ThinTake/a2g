@@ -60,6 +60,14 @@ fn main() {
     write_schema::<a2g_protocol::WorkspaceRestoreParams>(&root, "WorkspaceRestoreParams");
     write_schema::<a2g_protocol::TileSlot>(&root, "TileSlot");
     write_schema::<a2g_protocol::DisplayInfo>(&root, "DisplayInfo");
+    write_schema::<a2g_protocol::UiLocateParams>(&root, "UiLocateParams");
+    write_schema::<a2g_protocol::UiLocateResult>(&root, "UiLocateResult");
+    write_schema::<a2g_protocol::CursorGestureParams>(&root, "CursorGestureParams");
+    write_schema::<a2g_protocol::CursorGestureResult>(&root, "CursorGestureResult");
+    write_schema::<a2g_protocol::RecordingStartParams>(&root, "RecordingStartParams");
+    write_schema::<a2g_protocol::RecordingStartResult>(&root, "RecordingStartResult");
+    write_schema::<a2g_protocol::RecordingStopResult>(&root, "RecordingStopResult");
+    write_schema::<a2g_protocol::RecordingTimelineSidecar>(&root, "RecordingTimelineSidecar");
 
     // TypeScript projections via ts-rs.
     let gen = root
@@ -73,6 +81,9 @@ fn main() {
     export::<a2g_protocol::RpcNotification>(&gen, "RpcNotification.ts");
     export::<a2g_protocol::RpcResponse>(&gen, "RpcResponse.ts");
     export::<a2g_protocol::RpcError>(&gen, "RpcError.ts");
+    export::<a2g_protocol::CursorHint>(&gen, "CursorHint.ts");
+    export::<a2g_protocol::CursorGestureType>(&gen, "CursorGestureType.ts");
+    export::<a2g_protocol::CursorRenderMode>(&gen, "CursorRenderMode.ts");
     export::<a2g_protocol::AppInstanceManifest>(&gen, "AppInstanceManifest.ts");
     export::<a2g_protocol::GuiToolSchema>(&gen, "GuiToolSchema.ts");
     export::<a2g_protocol::StateMountSchema>(&gen, "StateMountSchema.ts");
@@ -93,6 +104,23 @@ fn main() {
     export::<a2g_protocol::WorkspaceTileParams>(&gen, "WorkspaceTileParams.ts");
     export::<a2g_protocol::WorkspaceRestoreParams>(&gen, "WorkspaceRestoreParams.ts");
     export::<a2g_protocol::TileSlot>(&gen, "TileSlot.ts");
+    export::<a2g_protocol::LogicalRect>(&gen, "LogicalRect.ts");
+    export::<a2g_protocol::DisplayInfo>(&gen, "DisplayInfo.ts");
+    export::<a2g_protocol::UiLocateParams>(&gen, "UiLocateParams.ts");
+    export::<a2g_protocol::UiLocateResult>(&gen, "UiLocateResult.ts");
+    export::<a2g_protocol::CursorKeyframe>(&gen, "CursorKeyframe.ts");
+    export::<a2g_protocol::CursorGestureParams>(&gen, "CursorGestureParams.ts");
+    export::<a2g_protocol::CursorGestureResult>(&gen, "CursorGestureResult.ts");
+    export::<a2g_protocol::RecordingStartParams>(&gen, "RecordingStartParams.ts");
+    export::<a2g_protocol::RecordingStartResult>(&gen, "RecordingStartResult.ts");
+    export::<a2g_protocol::RecordingMarkChapterParams>(&gen, "RecordingMarkChapterParams.ts");
+    export::<a2g_protocol::RecordingMarkChapterResult>(&gen, "RecordingMarkChapterResult.ts");
+    export::<a2g_protocol::RecordingStatusResult>(&gen, "RecordingStatusResult.ts");
+    export::<a2g_protocol::RecordingStopParams>(&gen, "RecordingStopParams.ts");
+    export::<a2g_protocol::RecordingStopResult>(&gen, "RecordingStopResult.ts");
+    export::<a2g_protocol::ToolActionOutcome>(&gen, "ToolActionOutcome.ts");
+    export::<a2g_protocol::TimelineEvent>(&gen, "TimelineEvent.ts");
+    export::<a2g_protocol::RecordingTimelineSidecar>(&gen, "RecordingTimelineSidecar.ts");
 
     println!("artifacts written to schemas/ and packages/core/src/generated/");
 }

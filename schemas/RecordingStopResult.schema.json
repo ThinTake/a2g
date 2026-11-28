@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "durationMs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "outputPath": {
+      "type": "string"
+    },
+    "prunedActionCount": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "timelinePath": {
+      "type": "string"
+    },
+    "trimmedDeadAirMs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "outputPath",
+    "timelinePath",
+    "durationMs",
+    "trimmedDeadAirMs",
+    "prunedActionCount"
+  ],
+  "title": "RecordingStopResult",
+  "type": "object"
+}

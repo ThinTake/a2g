@@ -183,6 +183,14 @@ async fn spawn_mock_app(endpoint: String) {
             let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
             let id = v.get("id").cloned().unwrap_or(json!(null));
             match method {
+                "a2g.ui.locate" => {
+                    send_line(
+                        &mut framed,
+                        &json!({"jsonrpc": "2.0", "id": id,
+                            "result": {"targetRect": {"x": 120.0, "y": 240.0, "width": 80.0, "height": 32.0}, "cursorHint": "pointer"}}),
+                    )
+                    .await;
+                }
                 "a2g.tool.invoke" => {
                     n += 1;
                     send_line(
@@ -506,6 +514,77 @@ async fn cli_e2e_full() {
     let status = stdout_json(jargs(&endpoint, &["daemon", "status"])).await;
     assert_eq!(status["ok"], json!(true));
     assert_eq!(status["appCount"], json!(1));
+    assert_eq!(status["brokerVersion"], json!("0.3.0"));
+
+    // 7b. v0.3.0 CLI: `call --cursor click`, `cursor gesture`, and `record start|chapter|status|stop`.
+    std::env::set_var("AGENTBUS_RECORD_BACKEND", "mock");
+    let rec_dir = std::env::temp_dir().join(format!("abus-rec-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&rec_dir);
+    let rec_out = rec_dir.join("cli_demo.mp4");
+    let rec_out_str = rec_out.to_string_lossy().to_string();
+    let rec_start = stdout_json(jargs(
+        &endpoint,
+        &[
+            "record",
+            "start",
+            "--output",
+            &rec_out_str,
+            "--auto-zoom",
+            "--trim-dead-air",
+        ],
+    ))
+    .await;
+    assert!(rec_start["recordingId"].as_str().is_some());
+
+    let call_cursor = stdout_json(jargs(
+        &endpoint,
+        &[
+            "call",
+            "a2g://studio.j2v.editor/@focused/tools/timeline.seek",
+            "--args",
+            r#"{"timestampMs": 2400}"#,
+            "--cursor",
+            "click",
+            "--reason",
+            "Testing 2-phase cursor click",
+        ],
+    ))
+    .await;
+    assert_eq!(call_cursor["status"], json!("completed"));
+
+    let gest = stdout_json(jargs(
+        &endpoint,
+        &[
+            "cursor",
+            "gesture",
+            "a2g://studio.j2v.editor/@focused/states/timeline.selection",
+            "--type",
+            "circle",
+            "--ink-trail",
+            "--loops",
+            "2",
+            "--duration-ms",
+            "50",
+        ],
+    ))
+    .await;
+    assert_eq!(gest["performed"], json!(true));
+
+    let chap = stdout_json(jargs(
+        &endpoint,
+        &["record", "chapter", "Adding Spring Keyframes"],
+    ))
+    .await;
+    assert_eq!(chap["title"], json!("Adding Spring Keyframes"));
+
+    let st = stdout_json(jargs(&endpoint, &["record", "status"])).await;
+    assert_eq!(st["active"], json!(true));
+
+    let rec_stop = stdout_json(jargs(&endpoint, &["record", "stop"])).await;
+    assert!(std::path::Path::new(rec_stop["timelinePath"].as_str().unwrap()).exists());
+    assert!(rec_out.exists());
+    std::env::remove_var("AGENTBUS_RECORD_BACKEND");
+    let _ = std::fs::remove_dir_all(&rec_dir);
 
     // 8. Offline: bogus socket → exit 2 + hint.
     let bogus = if cfg!(windows) {

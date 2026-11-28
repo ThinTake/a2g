@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "arguments": true,
+    "scrollIntoView": {
+      "default": true,
+      "type": "boolean"
+    },
+    "target": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "target"
+  ],
+  "title": "UiLocateParams",
+  "type": "object"
+}

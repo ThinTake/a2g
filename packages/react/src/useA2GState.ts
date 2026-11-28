@@ -4,8 +4,9 @@ import { useAgentBus } from "./provider.js";
 export interface A2GStateSpec<T> {
   name: string;
   description?: string | undefined;
-  /** Live value from existing component/store state (§13): synced on change. */
+  /** Live value from existing component/store state (§14): synced on change. */
   value: T;
+  targetRef?: { current: HTMLElement | null } | undefined;
   schema?: Record<string, unknown> | undefined;
   debounceMs?: number | undefined;
 }
@@ -17,17 +18,27 @@ export interface A2GStateSpec<T> {
 export function useA2GState<T>(
   name: string,
   initial: T,
-  opts?: { debounceMs?: number | undefined; description?: string | undefined; schema?: Record<string, unknown> | undefined },
+  opts?: {
+    debounceMs?: number | undefined;
+    description?: string | undefined;
+    schema?: Record<string, unknown> | undefined;
+    targetRef?: { current: HTMLElement | null } | undefined;
+  },
 ): [T, Dispatch<SetStateAction<T>>];
 /**
- * Spec form (§13): `useA2GState({ name, description, value })` synchronizes
+ * Spec form (§14): `useA2GState({ name, description, targetRef, value })` synchronizes
  * existing component/store state without owning it. Returns void.
  */
 export function useA2GState<T>(spec: A2GStateSpec<T>): void;
 export function useA2GState<T>(
   nameOrSpec: string | A2GStateSpec<T>,
   initial?: T,
-  opts?: { debounceMs?: number | undefined; description?: string | undefined; schema?: Record<string, unknown> | undefined },
+  opts?: {
+    debounceMs?: number | undefined;
+    description?: string | undefined;
+    schema?: Record<string, unknown> | undefined;
+    targetRef?: { current: HTMLElement | null } | undefined;
+  },
 ): [T, Dispatch<SetStateAction<T>>] | void {
   const client = useAgentBus();
   const isSpec = typeof nameOrSpec === "object" && nameOrSpec !== null;
@@ -37,6 +48,9 @@ export function useA2GState<T>(
     : opts?.description;
   const schema = isSpec ? (nameOrSpec as A2GStateSpec<T>).schema : opts?.schema;
   const debounceMs = isSpec ? (nameOrSpec as A2GStateSpec<T>).debounceMs : opts?.debounceMs;
+  const targetRef = isSpec ? (nameOrSpec as A2GStateSpec<T>).targetRef : opts?.targetRef;
+  const targetRefRef = useRef(targetRef);
+  targetRefRef.current = targetRef;
   const externalValue = isSpec ? (nameOrSpec as A2GStateSpec<T>).value : undefined;
 
   const [value, setValue] = useState<T>(() =>
@@ -61,6 +75,7 @@ export function useA2GState<T>(
     const uri = client.registerState(name, valueRef.current, {
       ...(description !== undefined ? { description } : {}),
       ...(schema !== undefined ? { schema } : {}),
+      ...(targetRef !== undefined ? { getTarget: () => targetRefRef.current?.current ?? null } : {}),
     });
     uriRef.current = uri;
     // No `a2g.state.snapshot` notification listener: broker→app resync is a

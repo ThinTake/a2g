@@ -146,7 +146,7 @@ impl RpcError {
         self
     }
 
-    // --- Standard A2G errors (§12), codes -32001…-32010 ---
+    // --- Standard A2G errors (§13), codes -32001…-32011 ---
     pub fn element_not_mounted(detail: impl Into<String>) -> Self {
         Self::new(-32001, "ElementNotMounted")
             .with_data(serde_json::json!({ "detail": detail.into() }))
@@ -183,10 +183,14 @@ impl RpcError {
     pub fn human_preempted() -> Self {
         Self::new(-32010, "HumanPreempted")
     }
+    pub fn recording_failed(detail: impl Into<String>) -> Self {
+        Self::new(-32011, "RecordingFailed")
+            .with_data(serde_json::json!({ "detail": detail.into() }))
+    }
 }
 
 /// (code, name) table for docs/tests.
-pub const ERROR_CODES: [(i64, &str); 10] = [
+pub const ERROR_CODES: [(i64, &str); 11] = [
     (-32001, "ElementNotMounted"),
     (-32002, "UserRejectedAction"),
     (-32003, "ConfirmationTimeout"),
@@ -197,4 +201,5 @@ pub const ERROR_CODES: [(i64, &str); 10] = [
     (-32008, "WindowOperationFailed"),
     (-32009, "StateRevisionConflict"),
     (-32010, "HumanPreempted"),
+    (-32011, "RecordingFailed"),
 ];

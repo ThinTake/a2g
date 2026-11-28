@@ -1,0 +1,72 @@
+{
+  "$defs": {
+    "CursorHint": {
+      "enum": [
+        "default",
+        "pointer",
+        "text",
+        "grab",
+        "crosshair"
+      ],
+      "type": "string"
+    },
+    "LogicalRect": {
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "cursorHint": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CursorHint"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "targetRect": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LogicalRect"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "title": "UiLocateResult",
+  "type": "object"
+}

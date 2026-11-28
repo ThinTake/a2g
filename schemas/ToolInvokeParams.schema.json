@@ -1,9 +1,30 @@
 {
   "$defs": {
+    "CursorGestureType": {
+      "enum": [
+        "none",
+        "hover",
+        "click",
+        "circle",
+        "underline",
+        "drag"
+      ],
+      "type": "string"
+    },
     "ExecutionContext": {
       "properties": {
         "agentId": {
           "type": "string"
+        },
+        "cursorGesture": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CursorGestureType"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "reason": {
           "type": [

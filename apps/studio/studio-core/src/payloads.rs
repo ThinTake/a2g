@@ -200,6 +200,7 @@ mod tests {
             ExecutionContext {
                 agent_id: "studio".into(),
                 visual_mode: None,
+                cursor_gesture: None,
                 surface_policy: None,
                 reason: Some("hi".into()),
             },

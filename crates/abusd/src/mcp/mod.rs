@@ -84,7 +84,7 @@ pub async fn dispatch_mcp(
         "initialize" => Ok(json!({
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {"listChanged": true}},
-            "serverInfo": {"name": "agentbus", "version": "0.2.0"}
+            "serverInfo": {"name": "agentbus", "version": a2g_protocol::PROTOCOL_VERSION}
         })),
         "notifications/initialized" => return None,
         "tools/list" => Ok(json!({"tools": tools::list_tools(&broker, expose_focused)})),

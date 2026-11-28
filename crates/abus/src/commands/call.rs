@@ -30,6 +30,7 @@ pub async fn call(
     target: &str,
     args_spec: &str,
     visual: Option<&str>,
+    cursor: Option<&str>,
     surface: Option<&str>,
     reason: Option<&str>,
     agent_id: &str,
@@ -58,6 +59,9 @@ pub async fn call(
     if let Some(v) = visual {
         ctx["visualMode"] = serde_json::json!(v);
     }
+    if let Some(c) = cursor {
+        ctx["cursorGesture"] = serde_json::json!(c);
+    }
     if let Some(s) = surface {
         ctx["surfacePolicy"] = serde_json::json!(s);
     }
@@ -70,6 +74,7 @@ pub async fn call(
     }
     if ctx.as_object().map(|o| o.len() > 1).unwrap_or(false)
         || visual.is_some()
+        || cursor.is_some()
         || surface.is_some()
         || reason.is_some()
     {

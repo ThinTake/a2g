@@ -2,9 +2,17 @@
 // Browser + Node (global WebSocket). Transport text frame per object (§3.3).
 
 import { CapabilityBatcher, type EventDesc, type StateDesc, type ToolDesc } from "./capabilities.js";
-import { a2gError, type A2GError, type RpcId, type VisualMode } from "./protocol.js";
+import {
+  a2gError,
+  type A2GError,
+  type CursorHint,
+  type RpcId,
+  type UiLocateResult,
+  type VisualMode,
+} from "./protocol.js";
 import { StateSync, type StateDelta } from "./state.js";
 import { UndoRegistry } from "./undo.js";
+import { locateDomElement } from "./visual/locate.js";
 import { executeWithVisual, type TierOpt } from "./visual/synchronizer.js";
 import { showUndoToast } from "./visual/overlay.js";
 
@@ -39,7 +47,9 @@ interface RegisteredTool {
   handler: ToolHandler;
   tier: TierOpt;
   visualMode: VisualMode;
+  defaultCursorHint?: CursorHint | undefined;
   target: HTMLElement | null;
+  locateTarget?: ((args: unknown) => HTMLElement | null) | undefined;
   makeUndo?: ((args: unknown) => (() => void | Promise<void>) | undefined) | undefined;
 }
 
@@ -65,6 +75,8 @@ export class A2GClient {
   private eventDescs = new Map<string, EventDesc>();
   /** State mount meta by full URI (for reconnect resync). */
   private stateMeta = new Map<string, { name: string; description?: string | undefined; schema?: Record<string, unknown> | undefined }>();
+  /** Optional DOM target resolvers for registered states (used by `a2g.ui.locate`). */
+  private stateTargets = new Map<string, { target?: HTMLElement | null | undefined; getTarget?: (() => HTMLElement | null) | undefined }>();
   /** True once register() has succeeded: later dials (reconnects) resync. */
   private hasRegistered = false;
   readonly capabilities: CapabilityBatcher;
@@ -199,7 +211,7 @@ export class A2GClient {
 
   async register(): Promise<unknown> {
     const manifest = {
-      protocolVersion: "0.2.0",
+      protocolVersion: "0.3.0",
       appId: this.opts.appId,
       appName: this.opts.appName ?? this.opts.appId,
       ...(this.opts.appVersion ? { appVersion: this.opts.appVersion } : {}),
@@ -286,11 +298,13 @@ export class A2GClient {
       description?: string;
       tier?: TierOpt;
       visualMode?: VisualMode;
+      defaultCursorHint?: CursorHint;
       executionMode?: string;
       undoable?: boolean;
       inputSchema?: Record<string, unknown>;
       outputSchema?: Record<string, unknown>;
       target?: HTMLElement | null;
+      locateTarget?: (args: unknown) => HTMLElement | null;
       makeUndo?: (args: unknown) => (() => void | Promise<void>) | undefined;
     },
   ): void {
@@ -301,6 +315,7 @@ export class A2GClient {
       description: opts?.description ?? name,
       tier,
       defaultVisualMode: visualMode,
+      ...(opts?.defaultCursorHint !== undefined ? { defaultCursorHint: opts.defaultCursorHint } : {}),
       executionMode: opts?.executionMode ?? "sync",
       undoable: opts?.undoable ?? false,
       inputSchema: opts?.inputSchema ?? { type: "object" },
@@ -311,7 +326,9 @@ export class A2GClient {
       handler,
       tier,
       visualMode,
+      defaultCursorHint: opts?.defaultCursorHint,
       target: opts?.target ?? null,
+      locateTarget: opts?.locateTarget,
       makeUndo: opts?.makeUndo,
     });
     this.capabilities.registerTool(desc);
@@ -322,7 +339,17 @@ export class A2GClient {
     this.capabilities.unregisterTool(name);
   }
 
-  registerState(name: string, snapshot: unknown, opts?: { description?: string; schema?: Record<string, unknown>; revision?: number }): string {
+  registerState(
+    name: string,
+    snapshot: unknown,
+    opts?: {
+      description?: string;
+      schema?: Record<string, unknown>;
+      revision?: number;
+      target?: HTMLElement | null;
+      getTarget?: () => HTMLElement | null;
+    },
+  ): string {
     const uri = `${this.canonicalInstanceUri()}/states/${name}`;
     const desc: StateDesc = {
       name,
@@ -337,6 +364,9 @@ export class A2GClient {
       ...(opts?.description !== undefined ? { description: opts.description } : {}),
       ...(opts?.schema !== undefined ? { schema: opts.schema } : {}),
     });
+    if (opts?.target !== undefined || opts?.getTarget !== undefined) {
+      this.stateTargets.set(uri, { target: opts?.target, getTarget: opts?.getTarget });
+    }
     this.states.registerState(uri, snapshot, desc.revision);
     this.capabilities.registerState(desc);
     return uri;
@@ -500,8 +530,9 @@ export class A2GClient {
         };
         this.insideToolHandler = true;
         try {
+          const resolvedTarget = tool.locateTarget ? tool.locateTarget(p.arguments) : tool.target;
           const { value, effectiveVisualMode } = await executeWithVisual({
-            target: tool.target,
+            target: resolvedTarget,
             visualMode: execMode,
             surfacePolicy: p.executionContext?.surfacePolicy,
             reason: p.executionContext?.reason,
@@ -627,6 +658,25 @@ export class A2GClient {
           return;
         }
         this.sendRaw({ jsonrpc: "2.0", id, result: snap });
+        return;
+      }
+      if (method === "a2g.ui.locate") {
+        const p = params as { target: string; arguments?: unknown; scrollIntoView?: boolean };
+        const tool = this.tools.get(p.target);
+        let el: HTMLElement | null = null;
+        let cursorHint: CursorHint | undefined;
+        if (tool) {
+          el = tool.locateTarget ? tool.locateTarget(p.arguments) : tool.target;
+          cursorHint = tool.defaultCursorHint;
+        } else {
+          const st = this.stateTargets.get(p.target);
+          if (st) el = st.getTarget ? st.getTarget() : (st.target ?? null);
+        }
+        const res: UiLocateResult = await locateDomElement(el, {
+          scrollIntoView: p.scrollIntoView,
+          cursorHint,
+        });
+        this.sendRaw({ jsonrpc: "2.0", id, result: res });
         return;
       }
       this.sendRaw({ jsonrpc: "2.0", id, error: { code: -32601, message: `unknown method ${method}` } });

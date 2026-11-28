@@ -1,0 +1,148 @@
+{
+  "$defs": {
+    "CursorGestureType": {
+      "enum": [
+        "none",
+        "hover",
+        "click",
+        "circle",
+        "underline",
+        "drag"
+      ],
+      "type": "string"
+    },
+    "CursorHint": {
+      "enum": [
+        "default",
+        "pointer",
+        "text",
+        "grab",
+        "crosshair"
+      ],
+      "type": "string"
+    },
+    "LogicalRect": {
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "agentId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cursorHint": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CursorHint"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "durationMs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "fromRect": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LogicalRect"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "gesture": {
+      "$ref": "#/$defs/CursorGestureType"
+    },
+    "inkTrail": {
+      "default": false,
+      "type": "boolean"
+    },
+    "loops": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "paddingPx": {
+      "format": "double",
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "target": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "targetRect": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LogicalRect"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "toRect": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LogicalRect"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "gesture"
+  ],
+  "title": "CursorGestureParams",
+  "type": "object"
+}

@@ -1,17 +1,22 @@
 //! Native-to-Webview bridge and capability multiplexer (§5.2, §8.2, §13).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 use tokio::sync::{oneshot, Mutex};
 
 use a2g_protocol::manifest::GuiToolSchema;
+use a2g_protocol::{UiLocateParams, UiLocateResult};
+use a2g_sdk::client::UiLocateDelegate;
 use a2g_sdk::error::A2gSdkError;
 use a2g_sdk::tools::{A2gToolHandler, ToolExecutionContext, ToolOutput};
 use a2g_sdk::A2gClient;
 
 type PendingMap =
     Arc<Mutex<HashMap<String, oneshot::Sender<Result<ToolInvocationReply, A2gSdkError>>>>>;
+type PendingLocateMap =
+    Arc<Mutex<HashMap<String, oneshot::Sender<Result<UiLocateResult, A2gSdkError>>>>>;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolInvocationReply {
@@ -19,12 +24,26 @@ pub struct ToolInvocationReply {
     pub undo_available: bool,
 }
 
-#[derive(Clone)]
+static LOCATE_SEQ: AtomicU64 = AtomicU64::new(1);
+
 pub struct WebviewBridge<R: Runtime> {
     app: AppHandle<R>,
     window_label: String,
     client: A2gClient,
     pending_invokes: PendingMap,
+    pending_locates: PendingLocateMap,
+}
+
+impl<R: Runtime> Clone for WebviewBridge<R> {
+    fn clone(&self) -> Self {
+        Self {
+            app: self.app.clone(),
+            window_label: self.window_label.clone(),
+            client: self.client.clone(),
+            pending_invokes: self.pending_invokes.clone(),
+            pending_locates: self.pending_locates.clone(),
+        }
+    }
 }
 
 impl<R: Runtime> WebviewBridge<R> {
@@ -34,6 +53,7 @@ impl<R: Runtime> WebviewBridge<R> {
             window_label: window_label.into(),
             client,
             pending_invokes: Arc::new(Mutex::new(HashMap::new())),
+            pending_locates: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -72,6 +92,71 @@ impl<R: Runtime> WebviewBridge<R> {
             Err(A2gSdkError::Internal(format!(
                 "No pending invoke found for request {request_id}"
             )))
+        }
+    }
+
+    /// Completes an in-flight `a2g.ui.locate` request answered by the webview.
+    pub async fn complete_ui_locate(
+        &self,
+        request_id: &str,
+        reply: Result<UiLocateResult, A2gSdkError>,
+    ) -> Result<(), A2gSdkError> {
+        let mut map = self.pending_locates.lock().await;
+        if let Some(tx) = map.remove(request_id) {
+            let _ = tx.send(reply);
+            Ok(())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl<R: Runtime> UiLocateDelegate for WebviewBridge<R> {
+    async fn locate_ui(&self, params: UiLocateParams) -> Result<UiLocateResult, A2gSdkError> {
+        let Some(window) = self.window() else {
+            return Ok(UiLocateResult {
+                target_rect: None,
+                cursor_hint: None,
+                reason: Some("no_visual_target".to_string()),
+            });
+        };
+
+        let request_id = format!("loc-{}", LOCATE_SEQ.fetch_add(1, Ordering::Relaxed));
+        let (tx, rx) = oneshot::channel();
+        self.pending_locates
+            .lock()
+            .await
+            .insert(request_id.clone(), tx);
+
+        let payload = serde_json::json!({
+            "requestId": request_id,
+            "target": params.target,
+            "arguments": params.arguments,
+            "scrollIntoView": params.scroll_into_view,
+        });
+
+        if window.emit("agentbus://locate-ui", payload).is_err() {
+            self.pending_locates.lock().await.remove(&request_id);
+            return Ok(UiLocateResult {
+                target_rect: None,
+                cursor_hint: None,
+                reason: Some("no_visual_target".to_string()),
+            });
+        }
+
+        // Stay inside the broker's 500ms budget (§11.1).
+        match tokio::time::timeout(std::time::Duration::from_millis(450), rx).await {
+            Ok(Ok(Ok(res))) => Ok(res),
+            Ok(Ok(Err(e))) => Err(e),
+            _ => {
+                self.pending_locates.lock().await.remove(&request_id);
+                Ok(UiLocateResult {
+                    target_rect: None,
+                    cursor_hint: None,
+                    reason: Some("no_visual_target".to_string()),
+                })
+            }
         }
     }
 }

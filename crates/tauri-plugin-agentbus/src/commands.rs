@@ -1,7 +1,7 @@
 //! Tauri IPC commands exposed to the Webview frontend.
 
 use a2g_protocol::manifest::{GuiToolSchema, StateMountSchema};
-use a2g_protocol::methods::{EventsEmitParams, StateDeltaParams};
+use a2g_protocol::methods::{EventsEmitParams, StateDeltaParams, UiLocateResult};
 use a2g_protocol::RpcError;
 use a2g_sdk::error::A2gSdkError;
 use tauri::{command, AppHandle, Manager, Runtime};
@@ -107,6 +107,32 @@ pub async fn complete_tool_invoke<R: Runtime>(
 
     bridge
         .complete_tool_invoke(&request_id, reply)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[command]
+pub async fn complete_ui_locate<R: Runtime>(
+    app: AppHandle<R>,
+    request_id: String,
+    result: Option<UiLocateResult>,
+    error: Option<RpcError>,
+) -> Result<(), String> {
+    let bridge = app
+        .try_state::<WebviewBridge<R>>()
+        .ok_or_else(|| "AgentBus WebviewBridge not initialized".to_string())?;
+
+    let reply = match error {
+        Some(e) => Err(A2gSdkError::from_rpc_error(&e)),
+        None => Ok(result.unwrap_or(UiLocateResult {
+            target_rect: None,
+            cursor_hint: None,
+            reason: Some("no_visual_target".to_string()),
+        })),
+    };
+
+    bridge
+        .complete_ui_locate(&request_id, reply)
         .await
         .map_err(|e| e.to_string())
 }

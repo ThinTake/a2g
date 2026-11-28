@@ -12,6 +12,7 @@ pub fn escalate(
     let mut ctx = ctx.unwrap_or(ExecutionContext {
         agent_id: agent_default.to_string(),
         visual_mode: None,
+        cursor_gesture: None,
         surface_policy: None,
         reason: None,
     });
@@ -253,6 +254,7 @@ mod tests {
         let ctx = ExecutionContext {
             agent_id: "a".into(),
             visual_mode: Some(VisualMode::Fast),
+            cursor_gesture: None,
             surface_policy: Some(SurfacePolicy::Background),
             reason: None,
         };
@@ -378,6 +380,7 @@ action = "require_confirm"
         let ctx = ExecutionContext {
             agent_id: "any".into(),
             visual_mode: Some(VisualMode::Fast),
+            cursor_gesture: None,
             surface_policy: Some(SurfacePolicy::Background),
             reason: None,
         };

@@ -173,7 +173,7 @@ async fn handle_request(broker: Arc<Broker>, conn_id: String, req: RpcRequest) {
                 canonical_instance_uri: canonical,
                 trust_tier: trust,
                 verified_pid,
-                broker_version: "0.2.0".into(),
+                broker_version: PROTOCOL_VERSION.into(),
             };
             reply(
                 &broker,
@@ -491,6 +491,48 @@ async fn handle_request(broker: Arc<Broker>, conn_id: String, req: RpcRequest) {
             )
             .await;
         }
+        "a2g.ui.locate" => {
+            let parsed: Result<UiLocateParams, _> = serde_json::from_value(params);
+            let parsed = match parsed {
+                Ok(p) => p,
+                Err(e) => {
+                    reply(
+                        &broker,
+                        &conn_id,
+                        id,
+                        Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let out = locate_ui(
+                &broker,
+                &parsed.target,
+                parsed.arguments,
+                parsed.scroll_into_view,
+            )
+            .await;
+            match out {
+                Ok(v) => reply(&broker, &conn_id, id, Ok(serde_json::to_value(v).unwrap())).await,
+                Err(e) => reply(&broker, &conn_id, id, Err(e)).await,
+            }
+        }
+        "a2g.cursor.gesture" => {
+            cursor_gesture(&broker, &conn_id, id, params).await;
+        }
+        "a2g.recording.start" => {
+            recording_start(&broker, &conn_id, id, params).await;
+        }
+        "a2g.recording.mark_chapter" => {
+            recording_mark_chapter(&broker, &conn_id, id, params).await;
+        }
+        "a2g.recording.status" => {
+            recording_status(&broker, &conn_id, id).await;
+        }
+        "a2g.recording.stop" => {
+            recording_stop(&broker, &conn_id, id, params).await;
+        }
         other => {
             reply(
                 &broker,
@@ -766,7 +808,28 @@ async fn handle_response(broker: Arc<Broker>, conn_id: String, resp: RpcResponse
         let _ = pending;
         return;
     }
-    // 3. Pong to our heartbeat ping.
+    // 3. Pending UI locate (`a2g.ui.locate`, 500ms timeout, v0.3.0).
+    if let Some((_, tx)) = broker.pending_locates.remove(&key) {
+        if let Some(err) = resp.error {
+            let _ = tx.send(Err(err));
+        } else if let Some(result) = resp.result {
+            match serde_json::from_value::<UiLocateResult>(result) {
+                Ok(parsed) => {
+                    let _ = tx.send(Ok(parsed));
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(RpcError::new(
+                        -32603,
+                        format!("invalid locate response: {e}"),
+                    )));
+                }
+            }
+        } else {
+            let _ = tx.send(Err(RpcError::new(-32603, "empty locate response")));
+        }
+        return;
+    }
+    // 4. Pong to our heartbeat ping.
     debug!("response from {conn_id} id={key} (no pending match, likely pong)");
 }
 
@@ -1039,13 +1102,15 @@ async fn workspace_tile(broker: &Arc<Broker>, conn_id: &str, id: RpcId, params: 
         reply(broker, conn_id, id, Err(RpcError::emergency_stop())).await;
         return;
     }
-    // `workspace.*` is controller-only (spec §11: admin surface).
-    if is_app_conn(broker, conn_id) {
+    // `workspace.*` is controller-only & restricted from unattested_ws (spec §12).
+    if is_app_conn(broker, conn_id) || broker.trust_of(conn_id) == "unattested_ws" {
         reply(
             broker,
             conn_id,
             id,
-            Err(RpcError::permission_denied("apps cannot tile workspaces")),
+            Err(RpcError::permission_denied(
+                "unattested_ws or app clients cannot tile workspaces",
+            )),
         )
         .await;
         return;
@@ -1117,13 +1182,13 @@ async fn workspace_restore(
         reply(broker, conn_id, id, Err(RpcError::emergency_stop())).await;
         return;
     }
-    if is_app_conn(broker, conn_id) {
+    if is_app_conn(broker, conn_id) || broker.trust_of(conn_id) == "unattested_ws" {
         reply(
             broker,
             conn_id,
             id,
             Err(RpcError::permission_denied(
-                "apps cannot restore workspaces",
+                "unattested_ws or app clients cannot restore workspaces",
             )),
         )
         .await;
@@ -1321,10 +1386,74 @@ pub(crate) async fn invoke(
         None
     };
 
+    let full_target = format!("{canonical}/tools/{tool_name}");
+    let app_conn = app.conn_id.clone();
+    drop(app);
+
+    // 2-Phase Tool Execution Handshake (Locate -> Animate -> Execute, §11.2).
+    let cursor_mode_on = broker.is_cursor_mode();
+    let explicit_gesture = escalated.cursor_gesture;
+    let effective_gesture = explicit_gesture.unwrap_or_else(|| {
+        if cursor_mode_on && tool.tier == CapabilityTier::Mutate {
+            CursorGestureType::Click
+        } else {
+            CursorGestureType::None
+        }
+    });
+    let mut located_rect: Option<LogicalRect> = None;
+    let mut located_hint: Option<CursorHint> = tool.default_cursor_hint;
+    let rec_action_start_ms = broker.recording.elapsed_ms().await;
+
+    if (cursor_mode_on || explicit_gesture.is_some())
+        && escalated.surface_policy != Some(SurfacePolicy::Background)
+        && effective_gesture != CursorGestureType::None
+    {
+        match locate_ui(broker, &full_target, Some(params.arguments.clone()), true).await {
+            Ok(UiLocateResult {
+                target_rect: Some(rect),
+                cursor_hint,
+                ..
+            }) => {
+                located_rect = Some(rect.clone());
+                if cursor_hint.is_some() {
+                    located_hint = cursor_hint;
+                }
+                let start_pos = *broker.last_cursor_pos.lock().await;
+                let g_params = CursorGestureParams {
+                    target: None,
+                    gesture: effective_gesture,
+                    target_rect: Some(rect),
+                    from_rect: None,
+                    to_rect: None,
+                    loops: None,
+                    duration_ms: None,
+                    padding_px: None,
+                    ink_trail: false,
+                    reason: escalated.reason.clone(),
+                    cursor_hint: located_hint,
+                    agent_id: Some(agent_id.clone()),
+                };
+                if let Ok(planned) = crate::cursor::engine::plan_gesture(start_pos, &g_params, 60) {
+                    if planned.duration_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(planned.duration_ms)).await;
+                    }
+                    *broker.last_cursor_pos.lock().await = planned.end_pos;
+                }
+            }
+            Ok(UiLocateResult {
+                target_rect: None, ..
+            }) => {
+                debug!(target = %full_target, "a2g.ui.locate returned null; skipping cursor animation");
+            }
+            Err(e) => {
+                warn!(target = %full_target, error = %e.message, "a2g.ui.locate failed/timed out; proceeding directly to execute");
+            }
+        }
+    }
+
     let started_at = std::time::Instant::now();
     let correlation = format!("corr-{}", &Uuid::new_v4().to_string()[..8]);
     let (tx, rx) = oneshot::channel();
-    let app_conn = app.conn_id.clone();
     broker.pending_invokes.insert(
         correlation.clone(),
         crate::broker::PendingInvoke {
@@ -1338,7 +1467,7 @@ pub(crate) async fn invoke(
         },
     );
     let fwd_params = ToolInvokeParams {
-        target: format!("{canonical}/tools/{tool_name}"),
+        target: full_target.clone(),
         arguments: params.arguments.clone(),
         expected_state_revisions: params.expected_state_revisions.clone(),
         execution_context: Some(escalated.clone()),
@@ -1348,7 +1477,6 @@ pub(crate) async fn invoke(
         "a2g.tool.invoke",
         serde_json::to_value(fwd_params).unwrap(),
     );
-    drop(app);
     let line = serde_json::to_string(&fwd).unwrap();
     // Fast-fail when the app has no live sender (tests, crashed GUI):
     // don't park for 30s on a response that can never arrive.
@@ -1389,12 +1517,29 @@ pub(crate) async fn invoke(
         }
     };
     let duration_ms = started_at.elapsed().as_millis() as u64;
+    let rec_action_end_ms = broker.recording.elapsed_ms().await;
     match &outcome {
         Ok(v) => {
             let action_id = v
                 .get("actionId")
                 .and_then(|x| x.as_str())
                 .map(|s| s.to_string());
+            if let (Some(start_ms), Some(end_ms)) = (rec_action_start_ms, rec_action_end_ms) {
+                broker
+                    .recording
+                    .push_event(TimelineEvent::ToolAction {
+                        action_id: action_id.clone().unwrap_or_else(|| correlation.clone()),
+                        target_uri: full_target.clone(),
+                        start_offset_ms: start_ms,
+                        end_offset_ms: end_ms.max(start_ms + duration_ms),
+                        target_rect: located_rect,
+                        cursor_hint: located_hint,
+                        cursor_gesture: effective_gesture,
+                        reason: escalated.reason.clone(),
+                        outcome: ToolActionOutcome::Completed,
+                    })
+                    .await;
+            }
             broker.audit_struct(crate::security::audit::AuditEvent {
                 timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                 event_type: "tool.result".into(),
@@ -1416,6 +1561,22 @@ pub(crate) async fn invoke(
             });
         }
         Err(e) => {
+            if let (Some(start_ms), Some(end_ms)) = (rec_action_start_ms, rec_action_end_ms) {
+                broker
+                    .recording
+                    .push_event(TimelineEvent::ToolAction {
+                        action_id: correlation.clone(),
+                        target_uri: full_target.clone(),
+                        start_offset_ms: start_ms,
+                        end_offset_ms: end_ms.max(start_ms + duration_ms),
+                        target_rect: located_rect,
+                        cursor_hint: located_hint,
+                        cursor_gesture: effective_gesture,
+                        reason: escalated.reason.clone(),
+                        outcome: ToolActionOutcome::Failed,
+                    })
+                    .await;
+            }
             broker.audit_struct(crate::security::audit::AuditEvent {
                 timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                 event_type: "tool.result".into(),
@@ -1514,6 +1675,7 @@ pub(crate) async fn undo_call(
                 if let Some(mut stack) = broker.undo_stacks.get_mut(&canonical) {
                     stack.pop();
                 }
+                broker.recording.mark_action_undone(&params.action_id).await;
             }
             Ok(result)
         }
@@ -1783,5 +1945,274 @@ pub async fn on_disconnect(broker: Arc<Broker>, conn_id: &str) {
             };
             dispatch_emit(broker.clone(), emit).await;
         }
+    }
+}
+
+/// Forward `a2g.ui.locate` to the resolved host app with strict 500ms timeout (§11.1).
+pub async fn locate_ui(
+    broker: &Arc<Broker>,
+    target: &str,
+    arguments: Option<serde_json::Value>,
+    scroll_into_view: bool,
+) -> Result<UiLocateResult, RpcError> {
+    let parsed_uri: A2gUri = target
+        .parse()
+        .map_err(|e| RpcError::element_not_mounted(format!("bad target uri: {e}")))?;
+    let canonical = broker
+        .resolve_instance(&parsed_uri.app_id, &parsed_uri.instance_id)
+        .ok_or_else(|| {
+            RpcError::element_not_mounted(format!("no focused instance for {}", parsed_uri.app_id))
+        })?;
+    let app = broker
+        .registry
+        .get(&canonical)
+        .ok_or_else(|| RpcError::instance_disconnected(canonical.clone()))?;
+    let app_conn = app.conn_id.clone();
+    drop(app);
+
+    if !broker.senders.contains_key(&app_conn) {
+        return Err(RpcError::instance_disconnected(canonical));
+    }
+
+    let concrete_target = format!(
+        "{canonical}/{}/{}",
+        parsed_uri.namespace, parsed_uri.identifier
+    );
+    let loc_id = format!("loc-{}", &Uuid::new_v4().to_string()[..8]);
+    let (tx, rx) = oneshot::channel();
+    broker.pending_locates.insert(loc_id.clone(), tx);
+
+    let req = RpcRequest::new(
+        loc_id.clone(),
+        "a2g.ui.locate",
+        serde_json::to_value(UiLocateParams {
+            target: concrete_target,
+            arguments,
+            scroll_into_view,
+        })
+        .unwrap(),
+    );
+    if let Ok(line) = serde_json::to_string(&req) {
+        broker.send_to_conn(&app_conn, line).await;
+    }
+
+    match tokio::time::timeout(Duration::from_millis(500), rx).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => Err(RpcError::instance_disconnected(canonical)),
+        Err(_) => {
+            broker.pending_locates.remove(&loc_id);
+            Err(RpcError::new(
+                -32005,
+                format!("a2g.ui.locate timed out (500ms) on {canonical}"),
+            ))
+        }
+    }
+}
+
+async fn cursor_gesture(broker: &Arc<Broker>, conn_id: &str, id: RpcId, params: serde_json::Value) {
+    if broker.is_frozen() {
+        reply(broker, conn_id, id, Err(RpcError::emergency_stop())).await;
+        return;
+    }
+    if is_app_conn(broker, conn_id) {
+        reply(
+            broker,
+            conn_id,
+            id,
+            Err(RpcError::permission_denied(
+                "apps cannot drive controller cursor gestures",
+            )),
+        )
+        .await;
+        return;
+    }
+    let parsed: Result<CursorGestureParams, _> = serde_json::from_value(params);
+    let parsed = match parsed {
+        Ok(p) => p,
+        Err(e) => {
+            reply(
+                broker,
+                conn_id,
+                id,
+                Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+            )
+            .await;
+            return;
+        }
+    };
+    let agent_id = parsed
+        .agent_id
+        .clone()
+        .unwrap_or_else(|| "controller".to_string());
+    let target_label = parsed.target.clone().unwrap_or_else(|| "rect".to_string());
+    match crate::cursor::execute_gesture(broker, parsed, true).await {
+        Ok(res) => {
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "cursor.gesture".into(),
+                agent_id,
+                trust_level: broker.trust_of(conn_id),
+                target_uri: target_label,
+                action_id: None,
+                visual_mode: None,
+                status: Some("completed".into()),
+                duration_ms: Some(res.duration_ms),
+                state_delta: None,
+                detail: Some(format!("{{\"performed\":{}}}", res.performed)),
+            });
+            reply(broker, conn_id, id, Ok(serde_json::to_value(res).unwrap())).await;
+        }
+        Err(e) => {
+            reply(broker, conn_id, id, Err(e)).await;
+        }
+    }
+}
+
+fn deny_recording_caller(broker: &Broker, conn_id: &str) -> Option<RpcError> {
+    if is_app_conn(broker, conn_id) || broker.trust_of(conn_id) == "unattested_ws" {
+        Some(RpcError::permission_denied(
+            "unattested_ws or app clients cannot invoke a2g.recording.*",
+        ))
+    } else {
+        None
+    }
+}
+
+async fn recording_start(
+    broker: &Arc<Broker>,
+    conn_id: &str,
+    id: RpcId,
+    params: serde_json::Value,
+) {
+    if broker.is_frozen() {
+        reply(broker, conn_id, id, Err(RpcError::emergency_stop())).await;
+        return;
+    }
+    if let Some(err) = deny_recording_caller(broker, conn_id) {
+        reply(broker, conn_id, id, Err(err)).await;
+        return;
+    }
+    let parsed: Result<RecordingStartParams, _> = serde_json::from_value(params);
+    let parsed = match parsed {
+        Ok(p) => p,
+        Err(e) => {
+            reply(
+                broker,
+                conn_id,
+                id,
+                Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+            )
+            .await;
+            return;
+        }
+    };
+    let output_path = parsed.output_path.clone();
+    match broker.recording.start(parsed).await {
+        Ok(res) => {
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "recording.start".into(),
+                agent_id: "controller".into(),
+                trust_level: broker.trust_of(conn_id),
+                target_uri: output_path,
+                action_id: Some(res.recording_id.clone()),
+                visual_mode: None,
+                status: Some("started".into()),
+                duration_ms: None,
+                state_delta: None,
+                detail: None,
+            });
+            reply(broker, conn_id, id, Ok(serde_json::to_value(res).unwrap())).await;
+        }
+        Err(e) => reply(broker, conn_id, id, Err(e)).await,
+    }
+}
+
+async fn recording_mark_chapter(
+    broker: &Arc<Broker>,
+    conn_id: &str,
+    id: RpcId,
+    params: serde_json::Value,
+) {
+    if broker.is_frozen() {
+        reply(broker, conn_id, id, Err(RpcError::emergency_stop())).await;
+        return;
+    }
+    if let Some(err) = deny_recording_caller(broker, conn_id) {
+        reply(broker, conn_id, id, Err(err)).await;
+        return;
+    }
+    let parsed: Result<RecordingMarkChapterParams, _> = serde_json::from_value(params);
+    let parsed = match parsed {
+        Ok(p) => p,
+        Err(e) => {
+            reply(
+                broker,
+                conn_id,
+                id,
+                Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+            )
+            .await;
+            return;
+        }
+    };
+    match broker.recording.mark_chapter(parsed).await {
+        Ok(res) => reply(broker, conn_id, id, Ok(serde_json::to_value(res).unwrap())).await,
+        Err(e) => reply(broker, conn_id, id, Err(e)).await,
+    }
+}
+
+async fn recording_status(broker: &Arc<Broker>, conn_id: &str, id: RpcId) {
+    if let Some(err) = deny_recording_caller(broker, conn_id) {
+        reply(broker, conn_id, id, Err(err)).await;
+        return;
+    }
+    let res = broker.recording.status().await;
+    reply(broker, conn_id, id, Ok(serde_json::to_value(res).unwrap())).await;
+}
+
+async fn recording_stop(broker: &Arc<Broker>, conn_id: &str, id: RpcId, params: serde_json::Value) {
+    if let Some(err) = deny_recording_caller(broker, conn_id) {
+        reply(broker, conn_id, id, Err(err)).await;
+        return;
+    }
+    let parsed: RecordingStopParams = if params.is_null() {
+        RecordingStopParams::default()
+    } else {
+        match serde_json::from_value(params) {
+            Ok(p) => p,
+            Err(e) => {
+                reply(
+                    broker,
+                    conn_id,
+                    id,
+                    Err(RpcError::new(-32602, format!("invalid params: {e}"))),
+                )
+                .await;
+                return;
+            }
+        }
+    };
+    match broker.recording.stop(parsed).await {
+        Ok(res) => {
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "recording.stop".into(),
+                agent_id: "controller".into(),
+                trust_level: broker.trust_of(conn_id),
+                target_uri: res.output_path.clone(),
+                action_id: None,
+                visual_mode: None,
+                status: Some("completed".into()),
+                duration_ms: Some(res.duration_ms),
+                state_delta: None,
+                detail: Some(format!(
+                    "{{\"trimmedDeadAirMs\":{},\"prunedActionCount\":{}}}",
+                    res.trimmed_dead_air_ms, res.pruned_action_count
+                )),
+            });
+            reply(broker, conn_id, id, Ok(serde_json::to_value(res).unwrap())).await;
+        }
+        Err(e) => reply(broker, conn_id, id, Err(e)).await,
     }
 }

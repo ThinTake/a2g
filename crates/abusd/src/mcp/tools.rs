@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use crate::broker::Broker;
 
-/// The 6 Tier-1 meta-tools (§9.1). Names are exact per spec.
+/// The 8 Tier-1 meta-tools (§9.1, v0.3.0). Names are exact per spec.
 pub fn meta_tools() -> Vec<Value> {
     vec![
         tool(
@@ -24,6 +24,7 @@ pub fn meta_tools() -> Vec<Value> {
             json!({"type": "object", "required": ["target", "arguments"], "properties": {
             "target": {"type": "string"}, "arguments": {"type": "object"},
             "expectedStateRevisions": {"type": "object"}, "visualMode": {"type": "string"},
+            "cursorGesture": {"type": "string"},
             "surfacePolicy": {"type": "string"}, "reason": {"type": "string"}, "agentId": {"type": "string"}}}),
         ),
         tool(
@@ -48,6 +49,41 @@ pub fn meta_tools() -> Vec<Value> {
                 "instances": {"type": "array"}, "ratios": {"type": "array"},
                 "minimizeOthers": {"type": "boolean"}, "saveSnapshotAs": {"type": "string"},
                 "snapshotId": {"type": "string"}
+            }}),
+        ),
+        tool(
+            "agentbus_cursor_gesture",
+            "Perform a standalone synthetic cursor gesture (hover, click, circle, underline, drag) on a mounted tool/state URI or explicit screen-space rectangle.",
+            json!({"type": "object", "required": ["gesture"], "properties": {
+                "target": {"type": "string"},
+                "gesture": {"type": "string", "enum": ["none", "hover", "click", "circle", "underline", "drag"]},
+                "targetRect": {"type": "object"},
+                "fromRect": {"type": "object"},
+                "toRect": {"type": "object"},
+                "loops": {"type": "integer"},
+                "durationMs": {"type": "integer"},
+                "paddingPx": {"type": "number"},
+                "inkTrail": {"type": "boolean"},
+                "reason": {"type": "string"},
+                "cursorHint": {"type": "string"},
+                "agentId": {"type": "string"}
+            }}),
+        ),
+        tool(
+            "agentbus_recording",
+            "Control hybrid screen recording & timeline sidecar sessions (start, stop, status, mark_chapter).",
+            json!({"type": "object", "required": ["action"], "properties": {
+                "action": {"type": "string", "enum": ["start", "stop", "status", "mark_chapter"]},
+                "displayId": {"type": "string"},
+                "outputPath": {"type": "string"},
+                "cursorRenderMode": {"type": "string", "enum": ["post_composite", "live_overlay"]},
+                "autoZoom": {"type": "boolean"},
+                "trimDeadAir": {"type": "boolean"},
+                "pruneUndoneActions": {"type": "boolean"},
+                "fps": {"type": "integer"},
+                "recordingId": {"type": "string"},
+                "title": {"type": "string"},
+                "offsetMs": {"type": "integer"}
             }}),
         ),
     ]
@@ -199,6 +235,8 @@ pub async fn call_tool_full(
             undo_by_mcp(&broker, &instance, &action, trust).await
         }
         "agentbus_arrange_workspace" => arrange_workspace(&broker, &args, trust).await,
+        "agentbus_cursor_gesture" => cursor_gesture_mcp(&broker, &args, trust).await,
+        "agentbus_recording" => recording_mcp(&broker, &args, trust).await,
         other => {
             // Unknown name: if it looks like a Tier-2 name but the flag is off,
             // say so explicitly (helps operators spot the missing flag).
@@ -380,6 +418,19 @@ async fn call_by_target(
             "background" => Some(SurfacePolicy::Background),
             _ => None,
         });
+    let cursor_gesture = args
+        .get("cursorGesture")
+        .or_else(|| arguments.get("cursorGesture"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| match s {
+            "none" => Some(CursorGestureType::None),
+            "hover" => Some(CursorGestureType::Hover),
+            "click" => Some(CursorGestureType::Click),
+            "circle" => Some(CursorGestureType::Circle),
+            "underline" => Some(CursorGestureType::Underline),
+            "drag" => Some(CursorGestureType::Drag),
+            _ => None,
+        });
     let reason = get_str("reason");
     let expected_state_revisions = args
         .get("expectedStateRevisions")
@@ -393,6 +444,7 @@ async fn call_by_target(
     let execution_context = Some(ExecutionContext {
         agent_id,
         visual_mode,
+        cursor_gesture,
         surface_policy,
         reason,
     });
@@ -437,5 +489,113 @@ async fn undo_by_mcp(
     match crate::broker::router::undo_call(broker, &controller_conn, original_id, params).await {
         Ok(v) => Ok(v),
         Err(e) => Err(json!({"code": e.code, "message": e.message, "data": e.data})),
+    }
+}
+
+async fn cursor_gesture_mcp(
+    broker: &Arc<Broker>,
+    args: &Value,
+    trust: &str,
+) -> Result<Value, Value> {
+    if broker.is_frozen() {
+        return Err(json!({"code": -32007, "message": "EmergencyStop"}));
+    }
+    let params: CursorGestureParams = serde_json::from_value(args.clone()).map_err(
+        |e| json!({"code": -32602, "message": format!("invalid cursor gesture params: {e}")}),
+    )?;
+    let agent_id = params.agent_id.clone().unwrap_or_else(|| "mcp".to_string());
+    let target_label = params.target.clone().unwrap_or_else(|| "rect".to_string());
+    match crate::cursor::execute_gesture(broker, params, true).await {
+        Ok(res) => {
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "cursor.gesture".into(),
+                agent_id,
+                trust_level: trust.into(),
+                target_uri: target_label,
+                action_id: None,
+                visual_mode: None,
+                status: Some("completed".into()),
+                duration_ms: Some(res.duration_ms),
+                state_delta: None,
+                detail: None,
+            });
+            Ok(serde_json::to_value(res).unwrap_or_default())
+        }
+        Err(e) => Err(json!({"code": e.code, "message": e.message, "data": e.data})),
+    }
+}
+
+async fn recording_mcp(broker: &Arc<Broker>, args: &Value, trust: &str) -> Result<Value, Value> {
+    if broker.is_frozen() {
+        return Err(json!({"code": -32007, "message": "EmergencyStop"}));
+    }
+    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    match action {
+        "start" => {
+            let params: RecordingStartParams = serde_json::from_value(args.clone()).map_err(|e| {
+                json!({"code": -32602, "message": format!("invalid recording start params: {e}")})
+            })?;
+            match broker.recording.start(params).await {
+                Ok(res) => {
+                    broker.audit_struct(crate::security::audit::AuditEvent {
+                        timestamp: chrono::Utc::now()
+                            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                        event_type: "recording.start".into(),
+                        agent_id: "mcp".into(),
+                        trust_level: trust.into(),
+                        target_uri: res.output_path.clone(),
+                        action_id: Some(res.recording_id.clone()),
+                        visual_mode: None,
+                        status: Some("started".into()),
+                        duration_ms: None,
+                        state_delta: None,
+                        detail: None,
+                    });
+                    Ok(serde_json::to_value(res).unwrap_or_default())
+                }
+                Err(e) => Err(json!({"code": e.code, "message": e.message, "data": e.data})),
+            }
+        }
+        "mark_chapter" => {
+            let params: RecordingMarkChapterParams = serde_json::from_value(args.clone()).map_err(
+                |e| json!({"code": -32602, "message": format!("invalid chapter params: {e}")}),
+            )?;
+            match broker.recording.mark_chapter(params).await {
+                Ok(res) => Ok(serde_json::to_value(res).unwrap_or_default()),
+                Err(e) => Err(json!({"code": e.code, "message": e.message, "data": e.data})),
+            }
+        }
+        "status" => {
+            let res = broker.recording.status().await;
+            Ok(serde_json::to_value(res).unwrap_or_default())
+        }
+        "stop" => {
+            let params: RecordingStopParams =
+                serde_json::from_value(args.clone()).unwrap_or_default();
+            match broker.recording.stop(params).await {
+                Ok(res) => {
+                    broker.audit_struct(crate::security::audit::AuditEvent {
+                        timestamp: chrono::Utc::now()
+                            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                        event_type: "recording.stop".into(),
+                        agent_id: "mcp".into(),
+                        trust_level: trust.into(),
+                        target_uri: res.output_path.clone(),
+                        action_id: None,
+                        visual_mode: None,
+                        status: Some("completed".into()),
+                        duration_ms: Some(res.duration_ms),
+                        state_delta: None,
+                        detail: None,
+                    });
+                    Ok(serde_json::to_value(res).unwrap_or_default())
+                }
+                Err(e) => Err(json!({"code": e.code, "message": e.message, "data": e.data})),
+            }
+        }
+        other => Err(
+            json!({"code": -32602, "message": format!("unknown recording action {other:?} (expected start|stop|status|mark_chapter)")}),
+        ),
     }
 }

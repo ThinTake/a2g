@@ -101,3 +101,13 @@ A high-level build order to track implementation progress from MVP to full v0.2.
 - [ ] Studio lifecycle orchestrator (launch on click, single-window focus raising, auto-open preference)
 - [ ] Windows installer pipeline (Inno Setup / NSIS script adding `abus` to User PATH)
 - [ ] CI workflow building signed, release-ready Windows installer artifacts
+
+---
+
+## v0.3.0 Protocol Update: Screen-Space Locate, Synthetic Cursor & Hybrid Recording
+
+- [x] `a2g-protocol` bumped to `0.3.0` (`CursorHint`, `CursorGestureType`, `UiLocateParams`/`UiLocateResult`, `CursorGestureParams`/`CursorGestureResult`, `Recording*`, `RecordingTimelineSidecar`, `-32011 RecordingFailed`) + regenerated JSON Schemas & TS types
+- [x] Screen-space coordinate reporting (`a2g.ui.locate`) across `abusd` (`500ms` timeout), `@agentbus/core` (`locateDomElement` + Chrome/Tauri screen offsets), `@agentbus/react` (`defaultCursorHint`, `locateTarget`, `useA2GState({ targetRef })`), `a2g-sdk` + `a2g-sdk-macros`, and `tauri-plugin-agentbus` (`WebviewBridge` + `complete_ui_locate`)
+- [x] 2-Phase Tool Execution Handshake (Surface Window → Locate → Cubic Bézier + Fitts's Law Animate → Execute) and standalone `a2g.cursor.gesture` engine (`hover`, `click`, `circle`, `underline`, `drag`, `inkTrail`)
+- [x] Hybrid Screen Recording & `recording.timeline.json` sidecar (`a2g.recording.start`/`mark_chapter`/`status`/`stop`) with automatic LLM dead-air trimming, undone/failed pruning, `unattested_ws` enforcement, and `ffmpeg`/mock capture backends
+- [x] Northbound MCP Tier-1 expansion to 8 meta-tools (`agentbus_cursor_gesture`, `agentbus_recording`, `cursorGesture` on `agentbus_call_tool`) & `abus` CLI (`abus call --cursor`, `abus cursor gesture`, `abus record start|chapter|status|stop`)

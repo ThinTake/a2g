@@ -1,0 +1,58 @@
+{
+  "$defs": {
+    "CursorRenderMode": {
+      "enum": [
+        "post_composite",
+        "live_overlay"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "autoZoom": {
+      "default": true,
+      "type": "boolean"
+    },
+    "cursorRenderMode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CursorRenderMode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "displayId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fps": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "outputPath": {
+      "type": "string"
+    },
+    "pruneUndoneActions": {
+      "default": true,
+      "type": "boolean"
+    },
+    "trimDeadAir": {
+      "default": true,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "outputPath"
+  ],
+  "title": "RecordingStartParams",
+  "type": "object"
+}

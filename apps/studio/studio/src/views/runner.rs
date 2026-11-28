@@ -224,6 +224,7 @@ fn execute(s: &mut UiState, app: String, tool: String) {
             "confirm" => Some(a2g_protocol::VisualMode::Confirm),
             _ => Some(a2g_protocol::VisualMode::StepByStep),
         },
+        cursor_gesture: None,
         surface_policy: match sp.as_str() {
             "ensure_visible" => Some(a2g_protocol::SurfacePolicy::EnsureVisible),
             "focus_and_raise" => Some(a2g_protocol::SurfacePolicy::FocusAndRaise),

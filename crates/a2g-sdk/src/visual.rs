@@ -55,6 +55,20 @@ pub trait A2gVisualRenderer: Send + Sync + 'static {
 
     /// Dismisses active visual highlights or popovers for a request.
     fn cancel_visual(&self, request_id: &str);
+
+    /// Resolves global screen-space `LogicalRect` geometry for `a2g.ui.locate` (§11.1, v0.3.0).
+    async fn locate(
+        &self,
+        _target_uri: &str,
+        _arguments: Option<&serde_json::Value>,
+        _scroll_into_view: bool,
+    ) -> Result<a2g_protocol::UiLocateResult, A2gSdkError> {
+        Ok(a2g_protocol::UiLocateResult {
+            target_rect: None,
+            cursor_hint: None,
+            reason: Some("no_visual_target".to_string()),
+        })
+    }
 }
 
 /// Default visual renderer for non-GUI headless processes, background workers, and testing.

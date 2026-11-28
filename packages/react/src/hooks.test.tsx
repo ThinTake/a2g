@@ -300,4 +300,50 @@ describe("spec object forms (§13)", () => {
     expect(deltas.length).toBeGreaterThanOrEqual(1);
     unmount();
   });
+
+  it("supports v0.3.0 defaultCursorHint, locateTarget, and useA2GState targetRef", async () => {
+    vi.spyOn(A2GClient.prototype, "connect").mockResolvedValue(undefined);
+    vi.spyOn(A2GClient.prototype, "register").mockResolvedValue({} as never);
+    vi.spyOn(A2GClient.prototype, "close").mockResolvedValue(undefined);
+    vi.spyOn(A2GClient.prototype, "notify").mockImplementation(() => undefined);
+    const registerToolSpy = vi.spyOn(A2GClient.prototype, "registerTool");
+    const registerStateSpy = vi.spyOn(A2GClient.prototype, "registerState");
+
+    const fakeEl = {
+      getBoundingClientRect: () => ({ left: 10, top: 20, right: 90, bottom: 50, width: 80, height: 30 }),
+    } as unknown as HTMLElement;
+    const ref = { current: fakeEl };
+
+    const Comp = (): React.JSX.Element => {
+      useA2GState({
+        name: "timeline.state",
+        description: "state",
+        targetRef: ref,
+        value: { playheadMs: 0 },
+      });
+      useA2GTool({
+        name: "timeline.seek",
+        tier: "mutate",
+        defaultCursorHint: "pointer",
+        targetRef: ref,
+        locateTarget: () => fakeEl,
+        handler: async () => ({ ok: true }),
+      });
+      return el("div", null, "v03");
+    };
+
+    const { unmount } = render(el(AgentBusProvider, { token: "t", appId: "a", instanceId: "w" }, el(Comp, null)));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+
+    expect(registerToolSpy.mock.calls[0]?.[2]).toMatchObject({
+      defaultCursorHint: "pointer",
+      locateTarget: expect.any(Function),
+    });
+    expect(registerStateSpy.mock.calls[0]?.[2]).toMatchObject({
+      getTarget: expect.any(Function),
+    });
+    unmount();
+  });
 });

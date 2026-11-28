@@ -51,6 +51,9 @@ pub enum Commands {
         /// Requested visual mode.
         #[arg(long, value_enum)]
         visual: Option<VisualArg>,
+        /// Synthetic cursor gesture for 2-phase invoke (`click`, `hover`, `none`, ...).
+        #[arg(long, value_enum)]
+        cursor: Option<CursorGestureArg>,
         /// Requested surface policy.
         #[arg(long, value_enum)]
         surface: Option<SurfaceArg>,
@@ -104,6 +107,16 @@ pub enum Commands {
     Workspace {
         #[command(subcommand)]
         command: WorkspaceCommand,
+    },
+    /// Synthetic cursor choreography (`a2g.cursor.*`, v0.3.0).
+    Cursor {
+        #[command(subcommand)]
+        command: CursorCommand,
+    },
+    /// Hybrid screen recording & timeline sidecar (`a2g.recording.*`, v0.3.0).
+    Record {
+        #[command(subcommand)]
+        command: RecordCommand,
     },
 }
 
@@ -239,6 +252,132 @@ pub enum WorkspaceCommand {
     },
     /// List stored workspace snapshot ids (`a2g.workspace.list_snapshots`).
     Snapshots,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CursorCommand {
+    /// Perform a standalone synthetic cursor gesture (`a2g.cursor.gesture`).
+    Gesture {
+        /// Canonical target URI (tool or state slice, supports `@focused`). Optional if `--target-rect` or `--from-rect` is given.
+        target: Option<String>,
+        /// Gesture type.
+        #[arg(long = "type", value_enum)]
+        gesture_type: CursorGestureArg,
+        /// Explicit target rect as `x,y,w,h` in DIPs.
+        #[arg(long)]
+        target_rect: Option<String>,
+        /// Drag source rect as `x,y,w,h` in DIPs.
+        #[arg(long)]
+        from_rect: Option<String>,
+        /// Drag destination rect as `x,y,w,h` in DIPs.
+        #[arg(long)]
+        to_rect: Option<String>,
+        /// Number of elliptical loops (for `circle`).
+        #[arg(long)]
+        loops: Option<u32>,
+        /// Duration override in milliseconds.
+        #[arg(long)]
+        duration_ms: Option<u64>,
+        /// Padding around target rect in DIPs.
+        #[arg(long)]
+        padding_px: Option<f64>,
+        /// Render temporary fading ink/highlighter trail (`circle`/`underline`).
+        #[arg(long)]
+        ink_trail: bool,
+        /// Optional walkthrough reason pill text.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RecordCommand {
+    /// Start hybrid screen capture + timeline sidecar (`a2g.recording.start`).
+    Start {
+        /// Output video file path (e.g. `./demo.mp4`).
+        #[arg(long)]
+        output: String,
+        /// Target display id (default: primary).
+        #[arg(long)]
+        display: Option<String>,
+        /// Cursor render mode (`post-composite` or `live-overlay`).
+        #[arg(long, value_enum)]
+        cursor_render_mode: Option<CursorRenderModeArg>,
+        /// Smooth Screen Studio–style auto-zoom onto action targets.
+        #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = true)]
+        auto_zoom: bool,
+        /// Automatically strip multi-second LLM thinking dead air on stop.
+        #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = true)]
+        trim_dead_air: bool,
+        /// Automatically prune undone or failed action segments on stop.
+        #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = true)]
+        prune_undone_actions: bool,
+        /// Capture framerate (default: 60).
+        #[arg(long)]
+        fps: Option<u32>,
+    },
+    /// Insert a named chapter marker into the active recording (`a2g.recording.mark_chapter`).
+    Chapter {
+        /// Chapter title.
+        title: String,
+        /// Explicit timestamp offset in ms (default: current elapsed recording time).
+        #[arg(long)]
+        offset_ms: Option<u64>,
+    },
+    /// Stop and assemble the final video + sidecar (`a2g.recording.stop`).
+    Stop {
+        /// Optional recording id check.
+        #[arg(long)]
+        recording_id: Option<String>,
+    },
+    /// Query current recording status (`a2g.recording.status`).
+    Status,
+}
+
+#[derive(ValueEnum, Clone, Debug)]
+pub enum CursorGestureArg {
+    #[value(name = "none")]
+    None,
+    #[value(name = "hover")]
+    Hover,
+    #[value(name = "click")]
+    Click,
+    #[value(name = "circle")]
+    Circle,
+    #[value(name = "underline")]
+    Underline,
+    #[value(name = "drag")]
+    Drag,
+}
+
+impl CursorGestureArg {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Hover => "hover",
+            Self::Click => "click",
+            Self::Circle => "circle",
+            Self::Underline => "underline",
+            Self::Drag => "drag",
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Debug)]
+pub enum CursorRenderModeArg {
+    #[value(name = "post-composite", alias = "post_composite")]
+    PostComposite,
+    #[value(name = "live-overlay", alias = "live_overlay")]
+    LiveOverlay,
+}
+
+impl CursorRenderModeArg {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::PostComposite => "post_composite",
+            Self::LiveOverlay => "live_overlay",
+        }
+    }
 }
 
 #[derive(ValueEnum, Clone, Debug)]

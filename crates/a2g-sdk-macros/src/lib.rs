@@ -17,6 +17,7 @@ pub fn derive_a2g_tool(input: TokenStream) -> TokenStream {
     let mut visual_mode = "telegraph".to_string();
     let mut execution_mode = "sync".to_string();
     let mut undoable = false;
+    let mut default_cursor_hint: Option<String> = None;
 
     // Parse doc comments as default description if present
     let doc_comments: Vec<String> = input
@@ -62,6 +63,9 @@ pub fn derive_a2g_tool(input: TokenStream) -> TokenStream {
                 } else if meta.path.is_ident("undoable") {
                     let b: syn::LitBool = meta.value()?.parse()?;
                     undoable = b.value();
+                } else if meta.path.is_ident("default_cursor_hint") {
+                    let s: syn::LitStr = meta.value()?.parse()?;
+                    default_cursor_hint = Some(s.value());
                 }
                 Ok(())
             });
@@ -86,6 +90,15 @@ pub fn derive_a2g_tool(input: TokenStream) -> TokenStream {
         _ => quote!(Some(::a2g_sdk::protocol::ExecutionMode::Sync)),
     };
 
+    let cursor_hint_tokens = match default_cursor_hint.as_deref() {
+        Some("default") => quote!(Some(::a2g_sdk::protocol::CursorHint::Default)),
+        Some("pointer") => quote!(Some(::a2g_sdk::protocol::CursorHint::Pointer)),
+        Some("text") => quote!(Some(::a2g_sdk::protocol::CursorHint::Text)),
+        Some("grab") => quote!(Some(::a2g_sdk::protocol::CursorHint::Grab)),
+        Some("crosshair") => quote!(Some(::a2g_sdk::protocol::CursorHint::Crosshair)),
+        _ => quote!(None),
+    };
+
     let expanded = quote! {
         impl ::a2g_sdk::tools::A2gToolMeta for #ident {
             fn tool_name() -> &'static str {
@@ -98,6 +111,7 @@ pub fn derive_a2g_tool(input: TokenStream) -> TokenStream {
                     description: #description.to_string(),
                     tier: #tier_tokens,
                     default_visual_mode: #visual_mode_tokens,
+                    default_cursor_hint: #cursor_hint_tokens,
                     execution_mode: #execution_mode_tokens,
                     undoable: #undoable,
                     target_element_hint: None,

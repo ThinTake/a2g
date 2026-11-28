@@ -119,6 +119,7 @@ fn destructive_tool() -> GuiToolSchema {
         description: "Delete the document".into(),
         tier: a2g_protocol::CapabilityTier::Destructive,
         default_visual_mode: a2g_protocol::VisualMode::Confirm,
+        default_cursor_hint: None,
         execution_mode: None,
         undoable: true,
         target_element_hint: None,
@@ -135,7 +136,7 @@ fn populated() -> StudioState {
     let mut s = StudioState::default();
     s.apply(StudioMsg::ConnectionChanged(ConnectionState::Live {
         socket: "test".into(),
-        broker_version: "0.2.0".into(),
+        broker_version: "0.3.0".into(),
     }));
     s.apply(StudioMsg::AppsListed {
         req_id: "scene".into(),
@@ -155,6 +156,7 @@ fn populated() -> StudioState {
                 description: "Read".into(),
                 tier: a2g_protocol::CapabilityTier::Read,
                 default_visual_mode: a2g_protocol::VisualMode::Fast,
+                default_cursor_hint: None,
                 execution_mode: None,
                 undoable: false,
                 target_element_hint: None,

@@ -84,11 +84,11 @@ function TimelineWorkspace(): React.JSX.Element {
       timestampMs: 0,
       clips: [{ id: "c1", startMs: 0, endMs: 4000 }],
     },
-    { debounceMs: 100, description: "Playhead position and clip list" },
+    { debounceMs: 100, description: "Playhead position and clip list", targetRef: timelineRef },
   );
 
   // timeline.seek: mutate + telegraph + undoable.
-  // Handler returns { data, undo } per §13 (no stale closures: previous read from ref).
+  // Handler returns { data, undo } per §14 (no stale closures: previous read from ref).
   const prevRef = useRef(state.timestampMs);
   prevRef.current = state.timestampMs;
   useA2GTool<{ timestampMs: number }, unknown>(
@@ -106,7 +106,11 @@ function TimelineWorkspace(): React.JSX.Element {
     {
       tier: "mutate",
       visualMode: "telegraph",
+      defaultCursorHint: "pointer",
       targetRef: timelineRef,
+      locateTarget: (args) =>
+        timelineRef.current?.querySelector<HTMLElement>(`[data-time-ms="${args.timestampMs}"]`) ??
+        timelineRef.current,
       undoable: true,
       inputSchema: { type: "object", required: ["timestampMs"], properties: { timestampMs: { type: "number", minimum: 0 } } },
     },

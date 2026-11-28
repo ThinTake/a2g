@@ -55,6 +55,7 @@ fn manifest() -> AppInstanceManifest {
                 description: "seek".into(),
                 tier: CapabilityTier::Mutate,
                 default_visual_mode: VisualMode::Telegraph,
+                default_cursor_hint: None,
                 execution_mode: Some(ExecutionMode::Sync),
                 undoable: true,
                 target_element_hint: None,

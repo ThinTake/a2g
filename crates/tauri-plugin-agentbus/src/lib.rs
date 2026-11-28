@@ -64,6 +64,7 @@ impl Builder {
                 commands::emit_webview_delta,
                 commands::emit_webview_event,
                 commands::complete_tool_invoke,
+                commands::complete_ui_locate,
                 commands::get_session_info,
             ])
             .setup(move |app, _api| {
@@ -76,15 +77,16 @@ impl Builder {
                 }
                 let client = client_builder.build();
 
-                // Attach window delegate
+                // Attach window delegate & bidirectional bridge
                 let adapter = Arc::new(TauriWindowAdapter::new(app.clone(), window_label.clone()));
+                let bridge = WebviewBridge::new(app.clone(), window_label.clone(), client.clone());
+                let bridge_arc = Arc::new(bridge.clone());
                 let client_delegate = client.clone();
                 tauri::async_runtime::block_on(async move {
                     client_delegate.set_window_delegate(adapter).await;
+                    client_delegate.set_locate_delegate(bridge_arc).await;
                 });
 
-                // Attach bidirectional bridge
-                let bridge = WebviewBridge::new(app.clone(), window_label.clone(), client.clone());
                 app.manage(bridge);
                 app.manage(client.clone());
 

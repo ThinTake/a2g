@@ -65,6 +65,7 @@ fn apps_inspect_params_and_result_round_trip() {
         description: "seek".into(),
         tier: CapabilityTier::Mutate,
         default_visual_mode: VisualMode::Telegraph,
+        default_cursor_hint: None,
         execution_mode: None,
         undoable: true,
         target_element_hint: None,

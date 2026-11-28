@@ -1,0 +1,98 @@
+{
+  "$defs": {
+    "CursorRenderMode": {
+      "enum": [
+        "post_composite",
+        "live_overlay"
+      ],
+      "type": "string"
+    },
+    "DisplayInfo": {
+      "properties": {
+        "bounds": {
+          "$ref": "#/$defs/LogicalRect"
+        },
+        "displayId": {
+          "type": "string"
+        },
+        "isPrimary": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "scaleFactor": {
+          "format": "double",
+          "type": "number"
+        },
+        "workArea": {
+          "$ref": "#/$defs/LogicalRect"
+        }
+      },
+      "required": [
+        "displayId",
+        "name",
+        "isPrimary",
+        "scaleFactor",
+        "bounds",
+        "workArea"
+      ],
+      "type": "object"
+    },
+    "LogicalRect": {
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "cursorRenderMode": {
+      "$ref": "#/$defs/CursorRenderMode"
+    },
+    "display": {
+      "$ref": "#/$defs/DisplayInfo"
+    },
+    "outputPath": {
+      "type": "string"
+    },
+    "recordingId": {
+      "type": "string"
+    },
+    "startedAtUnixMs": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "recordingId",
+    "startedAtUnixMs",
+    "display",
+    "outputPath",
+    "cursorRenderMode"
+  ],
+  "title": "RecordingStartResult",
+  "type": "object"
+}

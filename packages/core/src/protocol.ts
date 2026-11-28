@@ -27,10 +27,32 @@ export interface RpcNotification {
 export type VisualMode = "fast" | "telegraph" | "confirm" | "step_by_step";
 export type CapabilityTier = "read" | "mutate" | "destructive";
 export type SurfacePolicy = "ensure_visible" | "focus_and_raise" | "background";
+export type CursorHint = "default" | "pointer" | "text" | "grab" | "crosshair";
+export type CursorGestureType = "none" | "hover" | "click" | "circle" | "underline" | "drag";
+
+export interface LogicalRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface UiLocateParams {
+  target: string;
+  arguments?: unknown;
+  scrollIntoView?: boolean | undefined;
+}
+
+export interface UiLocateResult {
+  targetRect: LogicalRect | null;
+  cursorHint?: CursorHint | undefined;
+  reason?: string | undefined;
+}
 
 export interface ExecutionContext {
   agentId: string;
   visualMode?: VisualMode;
+  cursorGesture?: CursorGestureType;
   surfacePolicy?: SurfacePolicy;
   reason?: string;
 }

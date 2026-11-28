@@ -8,9 +8,21 @@ export { UndoRegistry } from "./undo.js";
 export type { UndoFn } from "./undo.js";
 export { executeWithVisual } from "./visual/synchronizer.js";
 export type { TierOpt, VisualExecOpts, VisualExecResult, VisualModeOpt } from "./visual/synchronizer.js";
+export { locateDomElement, getScreenSpaceRect } from "./visual/locate.js";
 export * from "./visual/overlay.js";
 export { armTakeover } from "./visual/takeover.js";
 export { a2gError } from "./protocol.js";
-export type { A2GError, CapabilityTier, ExecutionContext, SurfacePolicy, VisualMode } from "./protocol.js";
+export type {
+  A2GError,
+  CapabilityTier,
+  CursorGestureType,
+  CursorHint,
+  ExecutionContext,
+  LogicalRect,
+  SurfacePolicy,
+  UiLocateParams,
+  UiLocateResult,
+  VisualMode,
+} from "./protocol.js";
 export { TauriBridge } from "./tauri.js";
 export type { TauriBridgeOpts, TauriInvokeFn, TauriListenFn } from "./tauri.js";

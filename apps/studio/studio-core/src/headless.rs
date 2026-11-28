@@ -114,7 +114,7 @@ mod tests {
         s.apply(StudioMsg::ConnectionChanged(
             crate::messages::ConnectionState::Live {
                 socket: "s".into(),
-                broker_version: "0.2.0".into(),
+                broker_version: "0.3.0".into(),
             },
         ));
         let t = render_tree(&s);

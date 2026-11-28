@@ -1,0 +1,269 @@
+{
+  "$defs": {
+    "CursorGestureType": {
+      "enum": [
+        "none",
+        "hover",
+        "click",
+        "circle",
+        "underline",
+        "drag"
+      ],
+      "type": "string"
+    },
+    "CursorHint": {
+      "enum": [
+        "default",
+        "pointer",
+        "text",
+        "grab",
+        "crosshair"
+      ],
+      "type": "string"
+    },
+    "DisplayInfo": {
+      "properties": {
+        "bounds": {
+          "$ref": "#/$defs/LogicalRect"
+        },
+        "displayId": {
+          "type": "string"
+        },
+        "isPrimary": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "scaleFactor": {
+          "format": "double",
+          "type": "number"
+        },
+        "workArea": {
+          "$ref": "#/$defs/LogicalRect"
+        }
+      },
+      "required": [
+        "displayId",
+        "name",
+        "isPrimary",
+        "scaleFactor",
+        "bounds",
+        "workArea"
+      ],
+      "type": "object"
+    },
+    "LogicalRect": {
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "TimelineEvent": {
+      "oneOf": [
+        {
+          "properties": {
+            "actionId": {
+              "type": "string"
+            },
+            "cursorGesture": {
+              "$ref": "#/$defs/CursorGestureType"
+            },
+            "cursorHint": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CursorHint"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "endOffsetMs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "tool_action",
+              "type": "string"
+            },
+            "outcome": {
+              "$ref": "#/$defs/ToolActionOutcome"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "startOffsetMs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "targetRect": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LogicalRect"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "targetUri": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "actionId",
+            "targetUri",
+            "startOffsetMs",
+            "endOffsetMs",
+            "cursorGesture",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "endOffsetMs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "gesture": {
+              "$ref": "#/$defs/CursorGestureType"
+            },
+            "inkTrail": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "cursor_gesture",
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "startOffsetMs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "targetRect": {
+              "$ref": "#/$defs/LogicalRect"
+            },
+            "toRect": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LogicalRect"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "startOffsetMs",
+            "endOffsetMs",
+            "gesture",
+            "targetRect",
+            "inkTrail"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "chapter",
+              "type": "string"
+            },
+            "offsetMs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "offsetMs",
+            "title"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ToolActionOutcome": {
+      "enum": [
+        "completed",
+        "failed",
+        "undone"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "display": {
+      "$ref": "#/$defs/DisplayInfo"
+    },
+    "events": {
+      "items": {
+        "$ref": "#/$defs/TimelineEvent"
+      },
+      "type": "array"
+    },
+    "fps": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "recordingId": {
+      "type": "string"
+    },
+    "startedAtUnixMs": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "recordingId",
+    "startedAtUnixMs",
+    "display",
+    "fps",
+    "events"
+  ],
+  "title": "RecordingTimelineSidecar",
+  "type": "object"
+}

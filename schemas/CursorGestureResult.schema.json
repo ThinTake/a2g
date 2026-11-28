@@ -1,0 +1,131 @@
+{
+  "$defs": {
+    "CursorGestureType": {
+      "enum": [
+        "none",
+        "hover",
+        "click",
+        "circle",
+        "underline",
+        "drag"
+      ],
+      "type": "string"
+    },
+    "CursorKeyframe": {
+      "properties": {
+        "inkTrail": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "offsetMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pressed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "ripple": {
+          "default": false,
+          "type": "boolean"
+        },
+        "scale": {
+          "default": 1.0,
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "offsetMs",
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    "LogicalRect": {
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "durationMs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "gesture": {
+      "$ref": "#/$defs/CursorGestureType"
+    },
+    "keyframes": {
+      "items": {
+        "$ref": "#/$defs/CursorKeyframe"
+      },
+      "type": "array"
+    },
+    "performed": {
+      "type": "boolean"
+    },
+    "targetRect": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LogicalRect"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "toRect": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LogicalRect"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "performed",
+    "gesture",
+    "durationMs"
+  ],
+  "title": "CursorGestureResult",
+  "type": "object"
+}
