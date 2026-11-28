@@ -1,0 +1,76 @@
+name: tray
+
+on:
+  push:
+  pull_request:
+
+# Phase 8: tray + installer gates. Separate from root `ci.yml`
+# (same isolation rule as Studio: no Studio/tray jobs in root CI).
+jobs:
+  tray:
+    name: tray (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: fmt
+        working-directory: apps/tray
+        run: cargo fmt --check --all
+      - name: clippy
+        working-directory: apps/tray
+        run: cargo clippy --all-targets -- -D warnings
+      - name: test
+        working-directory: apps/tray
+        run: cargo test
+      - name: headless smoke (dump-menu + lock check)
+        working-directory: apps/tray
+        run: |
+          cargo run -q -p agentbus-tray -- --dump-menu
+          cargo run -q -p agentbus-tray -- --check-single-instance
+
+  installer:
+    name: installer (windows)
+    runs-on: windows-latest
+    needs: tray
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: build release binaries
+        run: |
+          cargo build --release -p abus -p abusd
+          cargo build --release --manifest-path apps/studio/Cargo.toml -p studio
+          cargo build --release --manifest-path apps/tray/Cargo.toml -p agentbus-tray
+      - name: stage binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path apps/tray/installer/staging/bin | Out-Null
+          Copy-Item target/release/abus.exe apps/tray/installer/staging/bin/
+          Copy-Item target/release/abusd.exe apps/tray/installer/staging/bin/
+          Copy-Item apps/studio/target/release/studio.exe apps/tray/installer/staging/bin/
+          Copy-Item apps/tray/target/release/agentbus-tray.exe apps/tray/installer/staging/bin/
+      - name: install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: compile installer
+        run: iscc apps/tray/installer/agentbus.iss
+      - name: sha256
+        shell: pwsh
+        run: |
+          Get-ChildItem apps/tray/dist/*.exe | ForEach-Object {
+            (Get-FileHash $_.FullName -Algorithm SHA256).Hash + '  ' + $_.Name |
+              Out-File -Append -Encoding ascii apps/tray/dist/SHA256SUMS.txt
+          }
+          Get-Content apps/tray/dist/SHA256SUMS.txt
+      # Unsigned first artifacts (Phase 8 M8.6): signing via signtool /
+      # Azure Trusted Signing is a follow-up.
+      - name: upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentbus-setup-windows
+          path: |
+            apps/tray/dist/*.exe
+            apps/tray/dist/SHA256SUMS.txt

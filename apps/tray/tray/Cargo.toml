@@ -1,0 +1,35 @@
+[package]
+name = "agentbus-tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AgentBus tray supervisor — ambient desktop companion for abusd."
+
+[[bin]]
+name = "agentbus-tray"
+path = "src/main.rs"
+
+[dependencies]
+tray-core = { workspace = true }
+a2g-protocol = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+crossbeam-channel = "0.5"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+tray-icon = "0.26"
+muda = "0.21"
+arboard = { version = "3", default-features = false }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+await_holding_lock = "deny"
+dbg_macro = "deny"
+todo = "warn"
+expect_used = "warn"
+unwrap_used = "warn"

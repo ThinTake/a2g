@@ -45,6 +45,8 @@ dist/
 build/
 **/src-tauri/target/
 **/src-tauri/gen/
+# Local installer staging (populated by the tray workflow / manual iscc runs)
+apps/tray/installer/staging/
 
 # Test coverage & cache
 coverage/
