@@ -382,3 +382,206 @@ async fn recording_lifecycle_sidecar_prune_and_security() {
     assert_eq!(sidecar.events.len(), 3);
     assert!(out_mp4.exists());
 }
+
+#[tokio::test]
+async fn locate_timeout_returns_element_not_mounted() {
+    // §11.1: direct `a2g.ui.locate` timeout must be `-32001`, not `-32005`,
+    // so callers don't confuse "no visual target" with "app disconnected".
+    let broker = Broker::with_options(None, Duration::from_secs(60), Duration::from_secs(60));
+    let (mut app_rx, mut ctrl_rx) = setup_app_and_ctrl(&broker).await;
+
+    let b = broker.clone();
+    tokio::spawn(async move {
+        handle_line(
+            b,
+            "ctrl".into(),
+            serde_json::to_string(&RpcRequest::new(
+                "loc-direct",
+                "a2g.ui.locate",
+                json!({"target": "a2g://studio.j2v.editor/win-1/tools/timeline.seek", "scrollIntoView": true}),
+            ))
+            .unwrap(),
+        )
+        .await;
+    });
+
+    // Never answer the forwarded locate; let the 500ms budget expire.
+    let fwd = recv_value(&mut app_rx).await;
+    assert_eq!(fwd["method"], json!("a2g.ui.locate"));
+    let err = recv_value(&mut ctrl_rx).await;
+    assert_eq!(err["error"]["code"], json!(-32001));
+}
+
+#[tokio::test]
+async fn none_gesture_is_noop_without_timeline_pollution() {
+    // §11.3: `gesture: "none"` must not sleep, move, or record a timeline event.
+    use abusd::cursor::execute_gesture;
+    let broker = Broker::with_options(None, Duration::from_secs(60), Duration::from_secs(60));
+    broker
+        .recording
+        .set_backend(Arc::new(MockCaptureBackend))
+        .await;
+    let (_app_rx, _ctrl_rx) = setup_app_and_ctrl(&broker).await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("noop.mp4");
+    broker
+        .recording
+        .start(RecordingStartParams {
+            display_id: None,
+            output_path: out.to_string_lossy().to_string(),
+            cursor_render_mode: None,
+            auto_zoom: true,
+            trim_dead_air: true,
+            prune_undone_actions: true,
+            fps: None,
+        })
+        .await
+        .unwrap();
+    let before = *broker.last_cursor_pos.lock().await;
+    let res = execute_gesture(
+        &broker,
+        CursorGestureParams {
+            target: None,
+            gesture: CursorGestureType::None,
+            target_rect: Some(LogicalRect {
+                x: 10.0,
+                y: 10.0,
+                width: 80.0,
+                height: 30.0,
+            }),
+            from_rect: None,
+            to_rect: None,
+            loops: None,
+            duration_ms: None,
+            padding_px: None,
+            ink_trail: false,
+            reason: None,
+            cursor_hint: None,
+            agent_id: None,
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    assert!(!res.performed);
+    assert_eq!(res.duration_ms, 0);
+    assert!(res.keyframes.is_empty());
+    assert_eq!(*broker.last_cursor_pos.lock().await, before);
+    let status = broker.recording.status().await;
+    assert_eq!(status.event_count, Some(0));
+    broker
+        .recording
+        .stop(RecordingStopParams::default())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn mcp_http_cannot_invoke_recording_or_workspace_admin() {
+    // §12: unattested transports (WS + MCP HTTP) cannot invoke admin `recording.*` / `workspace.*`.
+    let broker = Broker::with_options(None, Duration::from_secs(60), Duration::from_secs(60));
+    let (_app_rx, _ctrl_rx) = setup_app_and_ctrl(&broker).await;
+
+    let err = tools::call_tool_full(
+        broker.clone(),
+        json!({"name": "agentbus_recording", "arguments": {"action": "status"}}),
+        false,
+        "mcp-http",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err["code"], json!(-32006));
+
+    let err = tools::call_tool_full(
+        broker.clone(),
+        json!({"name": "agentbus_recording", "arguments": {"action": "start", "outputPath": "./x.mp4"}}),
+        false,
+        "mcp-http",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err["code"], json!(-32006));
+
+    let err = tools::call_tool_full(
+        broker.clone(),
+        json!({"name": "agentbus_arrange_workspace", "arguments": {"layout": "grid-2x2", "slots": []}}),
+        false,
+        "mcp-http",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err["code"], json!(-32006));
+
+    // Same calls over trusted stdio succeed (status) or fail with non-auth errors.
+    let ok = tools::call_tool_full(
+        broker.clone(),
+        json!({"name": "agentbus_recording", "arguments": {"action": "status"}}),
+        false,
+        "mcp-stdio",
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok["active"], json!(false));
+}
+
+#[tokio::test]
+async fn live_overlay_tracks_cursor_without_post_overlays() {
+    // §11.4: `live_overlay` mirrors the cursor in real time (tracked) and skips post overlays/zoom.
+    use abusd::cursor::execute_gesture;
+    let broker = Broker::with_options(None, Duration::from_secs(60), Duration::from_secs(60));
+    broker
+        .recording
+        .set_backend(Arc::new(MockCaptureBackend))
+        .await;
+    let (_app_rx, _ctrl_rx) = setup_app_and_ctrl(&broker).await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("live.mp4");
+    let started = broker
+        .recording
+        .start(RecordingStartParams {
+            display_id: None,
+            output_path: out.to_string_lossy().to_string(),
+            cursor_render_mode: Some(CursorRenderMode::LiveOverlay),
+            auto_zoom: true,
+            trim_dead_air: true,
+            prune_undone_actions: true,
+            fps: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(started.cursor_render_mode, CursorRenderMode::LiveOverlay);
+
+    let res = execute_gesture(
+        &broker,
+        CursorGestureParams {
+            target: None,
+            gesture: CursorGestureType::Hover,
+            target_rect: Some(LogicalRect {
+                x: 100.0,
+                y: 100.0,
+                width: 80.0,
+                height: 30.0,
+            }),
+            from_rect: None,
+            to_rect: None,
+            loops: None,
+            duration_ms: Some(20),
+            padding_px: None,
+            ink_trail: false,
+            reason: None,
+            cursor_hint: None,
+            agent_id: None,
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    assert!(res.performed);
+    let live = broker
+        .recording
+        .live_cursor_pos()
+        .await
+        .expect("live tracked");
+    assert!((live.0 - 140.0).abs() < 1e-6);
+    assert!((live.1 - 115.0).abs() < 1e-6);
+}

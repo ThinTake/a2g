@@ -32,6 +32,11 @@ pub struct ActiveRecording {
     pub prune_undone_actions: bool,
     pub fps: u32,
     pub events: Vec<TimelineEvent>,
+    /// Last synthetic cursor position in global DIPs for `live_overlay` mode (§11.4).
+    /// Updated on every `a2g.cursor.gesture` and 2-phase `a2g.tool.invoke` while
+    /// recording. The OS click-through overlay window (when supported) reads this;
+    /// on headless/stub platforms it is tracked logically so post-fallback stays exact.
+    pub live_cursor: Option<(f64, f64)>,
     pub handle: CaptureHandle,
     pub backend: Arc<dyn CaptureBackend>,
 }
@@ -91,6 +96,24 @@ impl RecordingManager {
         if let Some(ref mut rec) = *self.inner.lock().await {
             rec.events.push(event);
         }
+    }
+
+    /// Tracks the live synthetic cursor for `cursorRenderMode: "live_overlay"` (§11.4).
+    /// Called after every planned gesture / 2-phase animation while recording so a
+    /// transparent always-on-top click-through OS overlay (where supported) can mirror
+    /// the cursor in real time. Headless/stub platforms keep the logical position so
+    /// the timeline sidecar stays exact even without an OS window.
+    pub async fn update_live_cursor(&self, pos: (f64, f64)) {
+        if let Some(ref mut rec) = *self.inner.lock().await {
+            if rec.cursor_render_mode == CursorRenderMode::LiveOverlay {
+                rec.live_cursor = Some(pos);
+            }
+        }
+    }
+
+    /// Current live-overlay cursor in global DIPs, if a `live_overlay` session is active.
+    pub async fn live_cursor_pos(&self) -> Option<(f64, f64)> {
+        self.inner.lock().await.as_ref().and_then(|r| r.live_cursor)
     }
 
     /// Marks any recorded `ToolAction` with matching `action_id` as `Undone` (§11.4).
@@ -162,6 +185,7 @@ impl RecordingManager {
             prune_undone_actions: params.prune_undone_actions,
             fps,
             events: Vec::new(),
+            live_cursor: None,
             handle,
             backend,
         });

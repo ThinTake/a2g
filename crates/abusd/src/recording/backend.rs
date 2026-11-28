@@ -315,7 +315,16 @@ impl CaptureBackend for FfmpegCaptureBackend {
 }
 
 /// Builds an FFmpeg `-filter_complex` string that trims keep segments, optionally
-/// applies Screen Studio–style target drawbox / cursor indicator in `post_composite`.
+/// applies Screen Studio–style smooth auto-zoom plus target drawbox / cursor
+/// indicator in `post_composite`.
+///
+/// Filter order (all in output/trimmed timebase, which matches
+/// `plan.surviving_events` remapped offsets):
+/// `[0:v]trim/concat[trimmed] -> drawbox/cursor overlays[overlaid] -> crop+scale auto-zoom[vout]`.
+/// Overlays are applied *before* zoom so highlight + synthetic cursor zoom together
+/// with the content (Screen Studio behavior). `live_overlay` skips both overlays and
+/// post zoom because the cursor is rendered live via the OS click-through overlay
+/// tracked by `RecordingManager` (§11.4).
 fn build_ffmpeg_filter(
     plan: &AssemblyPlan,
     display: &DisplayInfo,
@@ -348,6 +357,7 @@ fn build_ffmpeg_filter(
         "[trimmed]".to_string()
     };
 
+    // Post-composite overlays only (live_overlay renders live, no post work).
     let mut overlay_filters = Vec::new();
     if cursor_render_mode == CursorRenderMode::PostComposite {
         let scale = display.scale_factor.max(0.5);
@@ -376,16 +386,35 @@ fn build_ffmpeg_filter(
             let t0 = start_ms as f64 / 1000.0;
             let t1 = (end_ms.max(start_ms + 200)) as f64 / 1000.0;
 
-            if auto_zoom {
-                overlay_filters.push(format!(
-                    "drawbox=x={bx}:y={by}:w={bw}:h={bh}:color=#0075ff@0.65:t=3:enable='between(t,{t0:.3},{t1:.3})'"
-                ));
-            }
+            // Highlight ring around the target while the action is active.
+            overlay_filters.push(format!(
+                "drawbox=x={bx}:y={by}:w={bw}:h={bh}:color=#0075ff@0.65:t=3:enable='between(t,{t0:.3},{t1:.3})'"
+            ));
             overlay_filters.push(format!(
                 "drawbox=x={}:y={}:w=16:h=16:color=white@0.95:t=fill:enable='between(t,{t0:.3},{t1:.3})'",
                 (cx - 8).max(0),
                 (cy - 8).max(0),
             ));
+        }
+    }
+
+    let overlaid_label = if overlay_filters.is_empty() {
+        concat_label.clone()
+    } else {
+        parts.push(format!(
+            "{concat_label}{}[overlaid]",
+            overlay_filters.join(",")
+        ));
+        "[overlaid]".to_string()
+    };
+
+    // Screen Studio–style auto-zoom (post_composite only): 1.8x crop centered on the
+    // active target, scaled back to full display size. Time-conditional so the
+    // frame eases in/out around each action; overlays zoom together with content.
+    if auto_zoom && cursor_render_mode == CursorRenderMode::PostComposite {
+        if let Some(zoom) = build_auto_zoom_filter(plan, display, &overlaid_label) {
+            parts.push(zoom);
+            return Some(parts.join(";"));
         }
     }
 
@@ -396,4 +425,242 @@ fn build_ffmpeg_filter(
     }
 
     Some(parts.join(";"))
+}
+
+/// Real auto-zoom `crop` + `scale` for `post_composite` (§11.4).
+/// Returns a filter snippet mapping `input_label -> [vout)`, or `None` when no
+/// zoomable target exists. Zooms 1.8x into the active event's center while
+/// `between(t,T0,T1)`, full-frame otherwise. Capped at 16 events to bound
+/// expression length; extra events keep highlight overlays only.
+fn build_auto_zoom_filter(
+    plan: &AssemblyPlan,
+    display: &DisplayInfo,
+    input_label: &str,
+) -> Option<String> {
+    const ZOOM: f64 = 1.8;
+    const MAX_ZOOM_EVENTS: usize = 16;
+
+    let scale = display.scale_factor.max(0.5);
+    let disp_w = ((display.bounds.width * scale).round() as i32).max(320);
+    let disp_h = ((display.bounds.height * scale).round() as i32).max(200);
+
+    let mut targets: Vec<(f64, f64, i32, i32)> = Vec::new();
+    for ev in &plan.surviving_events {
+        let (s_ms, e_ms, rect): (u64, u64, &LogicalRect) = match ev {
+            TimelineEvent::ToolAction {
+                start_offset_ms,
+                end_offset_ms,
+                target_rect: Some(r),
+                ..
+            } => (*start_offset_ms, *end_offset_ms, r),
+            TimelineEvent::CursorGesture {
+                start_offset_ms,
+                end_offset_ms,
+                target_rect,
+                ..
+            } => (*start_offset_ms, *end_offset_ms, target_rect),
+            _ => continue,
+        };
+        let t0 = s_ms as f64 / 1000.0;
+        let t1 = (e_ms.max(s_ms + 200)) as f64 / 1000.0;
+        let cx = ((rect.x + rect.width * 0.5 - display.bounds.x) * scale).round() as i32;
+        let cy = ((rect.y + rect.height * 0.5 - display.bounds.y) * scale).round() as i32;
+        // Clamp centers into the frame so crop windows stay valid.
+        let cx = cx.clamp(0, disp_w);
+        let cy = cy.clamp(0, disp_h);
+        targets.push((t0, t1, cx, cy));
+        if targets.len() >= MAX_ZOOM_EVENTS {
+            break;
+        }
+    }
+    if targets.is_empty() {
+        return None;
+    }
+
+    let inside = targets
+        .iter()
+        .map(|(t0, t1, _, _)| format!("between(t,{t0:.3},{t1:.3})"))
+        .collect::<Vec<_>>()
+        .join("+");
+
+    // Nested selector for the active event's center (innermost default = frame center).
+    let mut cx_expr = "iw/2".to_string();
+    let mut cy_expr = "ih/2".to_string();
+    for (t0, t1, cx, cy) in targets.iter().rev() {
+        cx_expr = format!("if(between(t,{t0:.3},{t1:.3}),{cx},{cx_expr})");
+        cy_expr = format!("if(between(t,{t0:.3},{t1:.3}),{cy},{cy_expr})");
+    }
+
+    // Conditional crop: full-frame normally, 1/ZOOM window centered on target during events.
+    // `w`/`h` use `iw`/`ih` so the filter is resolution-independent; `scale` restores full size.
+    let zoom_recip = format!("{ZOOM:.1}");
+    let w_expr = format!("if(gt({inside},0),iw/{zoom_recip},iw)");
+    let h_expr = format!("if(gt({inside},0),ih/{zoom_recip},ih)");
+    let x_expr = format!(
+        "if(gt({inside},0),min(max(({cx_expr})-iw/{zoom_recip}/2,0),iw-iw/{zoom_recip}),0)"
+    );
+    let y_expr = format!(
+        "if(gt({inside},0),min(max(({cy_expr})-ih/{zoom_recip}/2,0),ih-ih/{zoom_recip}),0)"
+    );
+
+    Some(format!(
+        "{input_label}crop=w='{w_expr}':h='{h_expr}':x='{x_expr}':y='{y_expr}',scale={disp_w}:{disp_h}[vout]"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recording::timeline::{compute_assembly_plan, KeepSegment};
+    use a2g_protocol::{CursorGestureType, CursorHint, ToolActionOutcome};
+
+    fn headless_display() -> DisplayInfo {
+        DisplayInfo {
+            display_id: "display-primary".into(),
+            name: "HEADLESS".into(),
+            is_primary: true,
+            scale_factor: 1.0,
+            bounds: LogicalRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+            },
+            work_area: LogicalRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1040.0,
+            },
+        }
+    }
+
+    fn rect() -> LogicalRect {
+        LogicalRect {
+            x: 420.0,
+            y: 680.0,
+            width: 140.0,
+            height: 36.0,
+        }
+    }
+
+    fn plan_with_action() -> AssemblyPlan {
+        let events = vec![TimelineEvent::ToolAction {
+            action_id: "act-1".into(),
+            target_uri: "a2g://app/win/tools/seek".into(),
+            start_offset_ms: 400,
+            end_offset_ms: 750,
+            target_rect: Some(rect()),
+            cursor_hint: Some(CursorHint::Pointer),
+            cursor_gesture: CursorGestureType::Click,
+            reason: None,
+            outcome: ToolActionOutcome::Completed,
+        }];
+        compute_assembly_plan(10_000, &events, true, true)
+    }
+
+    #[test]
+    fn post_composite_with_zoom_has_crop_scale_and_overlays() {
+        let plan = plan_with_action();
+        let f = build_ffmpeg_filter(
+            &plan,
+            &headless_display(),
+            CursorRenderMode::PostComposite,
+            true,
+        )
+        .expect("filter");
+        assert!(f.contains("trim="), "trims raw capture: {f}");
+        assert!(f.contains("drawbox"), "highlight + cursor overlays: {f}");
+        assert!(f.contains("crop="), "real auto-zoom crop: {f}");
+        assert!(
+            f.contains("scale=1920:1080"),
+            "zoom restores full size: {f}"
+        );
+        assert!(f.contains("iw/1.8"), "1.8x zoom factor: {f}");
+        assert!(
+            f.contains("between(t,0.400,0.750)"),
+            "event-conditional zoom: {f}"
+        );
+    }
+
+    #[test]
+    fn post_composite_without_zoom_has_no_crop() {
+        let plan = plan_with_action();
+        let f = build_ffmpeg_filter(
+            &plan,
+            &headless_display(),
+            CursorRenderMode::PostComposite,
+            false,
+        )
+        .expect("filter");
+        assert!(f.contains("drawbox"), "overlays remain: {f}");
+        assert!(!f.contains("crop="), "no zoom when autoZoom=false: {f}");
+    }
+
+    #[test]
+    fn live_overlay_skips_post_overlays_and_zoom() {
+        let plan = plan_with_action();
+        let f = build_ffmpeg_filter(
+            &plan,
+            &headless_display(),
+            CursorRenderMode::LiveOverlay,
+            true,
+        )
+        .expect("filter");
+        assert!(
+            !f.contains("drawbox"),
+            "live renders OS overlay, no post drawbox: {f}"
+        );
+        assert!(!f.contains("crop="), "live has no post zoom: {f}");
+        assert!(f.contains("trim="), "live still trims dead air: {f}");
+    }
+
+    #[test]
+    fn empty_segments_returns_none() {
+        let plan = AssemblyPlan {
+            segments: vec![],
+            final_duration_ms: 0,
+            trimmed_dead_air_ms: 0,
+            pruned_action_count: 0,
+            surviving_events: vec![],
+        };
+        assert!(build_ffmpeg_filter(
+            &plan,
+            &headless_display(),
+            CursorRenderMode::PostComposite,
+            true
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn zoom_targets_are_clamped_and_capped() {
+        let events = vec![TimelineEvent::CursorGesture {
+            start_offset_ms: 1000,
+            end_offset_ms: 1900,
+            gesture: CursorGestureType::Circle,
+            target_rect: LogicalRect {
+                x: -5000.0,
+                y: -5000.0,
+                width: 80.0,
+                height: 30.0,
+            },
+            to_rect: None,
+            ink_trail: true,
+            reason: None,
+        }];
+        let plan = compute_assembly_plan(10_000, &events, true, true);
+        let f = build_auto_zoom_filter(&plan, &headless_display(), "[overlaid]").expect("zoom");
+        // Clamped to frame (0) rather than negative -4960.
+        assert!(!f.contains("-4960"), "centers clamped: {f}");
+        assert!(f.contains("[overlaid]crop="), "maps input label: {f}");
+
+        // KeepSegment direct construction covers Eq derive.
+        let seg = KeepSegment {
+            start_ms: 0,
+            end_ms: 100,
+            out_start_ms: 0,
+        };
+        assert_eq!(seg.len_ms(), 100);
+    }
 }

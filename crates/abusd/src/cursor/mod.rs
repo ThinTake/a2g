@@ -55,6 +55,18 @@ pub async fn execute_gesture(
     let start_pos = *broker.last_cursor_pos.lock().await;
     let planned = engine::plan_gesture(start_pos, &params, 60)?;
 
+    // §11.3: `gesture: "none"` is a no-op probe — never sleep, move, or pollute the timeline.
+    if params.gesture == CursorGestureType::None {
+        return Ok(CursorGestureResult {
+            performed: false,
+            gesture: params.gesture,
+            target_rect: planned.target_rect,
+            to_rect: planned.to_rect,
+            duration_ms: 0,
+            keyframes: vec![],
+        });
+    }
+
     let offset_start = broker.recording.elapsed_ms().await;
     if animate_sleep && planned.duration_ms > 0 {
         tokio::time::sleep(Duration::from_millis(planned.duration_ms)).await;
@@ -66,6 +78,8 @@ pub async fn execute_gesture(
         .map(|e| e.max(offset_start.unwrap_or(0) + planned.duration_ms));
 
     *broker.last_cursor_pos.lock().await = planned.end_pos;
+    // Mirror to the live click-through overlay when recording with `live_overlay` (§11.4).
+    broker.recording.update_live_cursor(planned.end_pos).await;
 
     if let (Some(start_ms), Some(end_ms), Some(rect)) =
         (offset_start, offset_end, planned.target_rect.clone())

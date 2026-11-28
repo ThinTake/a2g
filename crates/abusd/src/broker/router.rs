@@ -1391,10 +1391,14 @@ pub(crate) async fn invoke(
     drop(app);
 
     // 2-Phase Tool Execution Handshake (Locate -> Animate -> Execute, §11.2).
+    // Spec gate: `cursorMode` enabled + `surfacePolicy != "background"` + `cursorGesture != "none"`.
+    // A per-call `ExecutionContext.cursorGesture` explicitly set by the controller counts as
+    // opting into choreography for that call (§5.3), so it enables animation even when the
+    // global `--cursor-mode` flag is off (e.g. `abus call --cursor click`).
     let cursor_mode_on = broker.is_cursor_mode();
     let explicit_gesture = escalated.cursor_gesture;
     let effective_gesture = explicit_gesture.unwrap_or_else(|| {
-        if cursor_mode_on && tool.tier == CapabilityTier::Mutate {
+        if cursor_mode_on && tool.tier != CapabilityTier::Read {
             CursorGestureType::Click
         } else {
             CursorGestureType::None
@@ -1404,7 +1408,8 @@ pub(crate) async fn invoke(
     let mut located_hint: Option<CursorHint> = tool.default_cursor_hint;
     let rec_action_start_ms = broker.recording.elapsed_ms().await;
 
-    if (cursor_mode_on || explicit_gesture.is_some())
+    let cursor_active = cursor_mode_on || explicit_gesture.is_some();
+    if cursor_active
         && escalated.surface_policy != Some(SurfacePolicy::Background)
         && effective_gesture != CursorGestureType::None
     {
@@ -1438,6 +1443,8 @@ pub(crate) async fn invoke(
                         tokio::time::sleep(Duration::from_millis(planned.duration_ms)).await;
                     }
                     *broker.last_cursor_pos.lock().await = planned.end_pos;
+                    // §11.4 live_overlay mirrors the 2-phase animation in real time.
+                    broker.recording.update_live_cursor(planned.end_pos).await;
                 }
             }
             Ok(UiLocateResult {
@@ -2001,10 +2008,11 @@ pub async fn locate_ui(
         Ok(Err(_)) => Err(RpcError::instance_disconnected(canonical)),
         Err(_) => {
             broker.pending_locates.remove(&loc_id);
-            Err(RpcError::new(
-                -32005,
-                format!("a2g.ui.locate timed out (500ms) on {canonical}"),
-            ))
+            // §11.1: timeout means "no resolvable visual target", not a dead app.
+            // Return `-32001 ElementNotMounted` so callers don't confuse it with `-32005`.
+            Err(RpcError::element_not_mounted(format!(
+                "a2g.ui.locate timed out (500ms) on {canonical}"
+            )))
         }
     }
 }
@@ -2157,7 +2165,23 @@ async fn recording_mark_chapter(
         }
     };
     match broker.recording.mark_chapter(parsed).await {
-        Ok(res) => reply(broker, conn_id, id, Ok(serde_json::to_value(res).unwrap())).await,
+        Ok(res) => {
+            // §12 audit: chapter markers are part of the recording session trail.
+            broker.audit_struct(crate::security::audit::AuditEvent {
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                event_type: "recording.mark_chapter".into(),
+                agent_id: "controller".into(),
+                trust_level: broker.trust_of(conn_id),
+                target_uri: res.recording_id.clone(),
+                action_id: None,
+                visual_mode: None,
+                status: Some("chapter".into()),
+                duration_ms: Some(res.offset_ms),
+                state_delta: None,
+                detail: Some(format!("{{\"title\":{:?}}}", res.title)),
+            });
+            reply(broker, conn_id, id, Ok(serde_json::to_value(res).unwrap())).await
+        }
         Err(e) => reply(broker, conn_id, id, Err(e)).await,
     }
 }

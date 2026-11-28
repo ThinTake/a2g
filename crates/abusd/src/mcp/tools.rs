@@ -266,6 +266,12 @@ async fn arrange_workspace(
     if broker.is_frozen() {
         return Err(json!({"code": -32007, "message": "EmergencyStop"}));
     }
+    // §12: `a2g.workspace.*` are Northbound admin RPCs — denied for unattested transports.
+    if is_unattested_trust(trust) {
+        return Err(
+            json!({"code": -32006, "message": "PermissionDenied: unattested clients cannot invoke a2g.workspace.*"}),
+        );
+    }
     let agent_id = args
         .get("agentId")
         .and_then(|v| v.as_str())
@@ -500,6 +506,7 @@ async fn cursor_gesture_mcp(
     if broker.is_frozen() {
         return Err(json!({"code": -32007, "message": "EmergencyStop"}));
     }
+    // §11.3 gestures are presentation-only, allowed from any controller transport (incl. HTTP).
     let params: CursorGestureParams = serde_json::from_value(args.clone()).map_err(
         |e| json!({"code": -32602, "message": format!("invalid cursor gesture params: {e}")}),
     )?;
@@ -526,9 +533,21 @@ async fn cursor_gesture_mcp(
     }
 }
 
+/// `true` for transports without kernel peer attestation (§12).
+/// Router uses `"unattested_ws"`; MCP over Streamable HTTP maps to `"mcp-http"`.
+fn is_unattested_trust(trust: &str) -> bool {
+    trust == "unattested_ws" || trust == "mcp-http"
+}
+
 async fn recording_mcp(broker: &Arc<Broker>, args: &Value, trust: &str) -> Result<Value, Value> {
     if broker.is_frozen() {
         return Err(json!({"code": -32007, "message": "EmergencyStop"}));
+    }
+    // §12: `a2g.recording.*` are Northbound admin RPCs — denied for unattested transports.
+    if is_unattested_trust(trust) {
+        return Err(
+            json!({"code": -32006, "message": "PermissionDenied: unattested clients cannot invoke a2g.recording.*"}),
+        );
     }
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
     match action {
@@ -562,7 +581,23 @@ async fn recording_mcp(broker: &Arc<Broker>, args: &Value, trust: &str) -> Resul
                 |e| json!({"code": -32602, "message": format!("invalid chapter params: {e}")}),
             )?;
             match broker.recording.mark_chapter(params).await {
-                Ok(res) => Ok(serde_json::to_value(res).unwrap_or_default()),
+                Ok(res) => {
+                    broker.audit_struct(crate::security::audit::AuditEvent {
+                        timestamp: chrono::Utc::now()
+                            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                        event_type: "recording.mark_chapter".into(),
+                        agent_id: "mcp".into(),
+                        trust_level: trust.into(),
+                        target_uri: res.recording_id.clone(),
+                        action_id: None,
+                        visual_mode: None,
+                        status: Some("chapter".into()),
+                        duration_ms: Some(res.offset_ms),
+                        state_delta: None,
+                        detail: Some(format!("{{\"title\":{:?}}}", res.title)),
+                    });
+                    Ok(serde_json::to_value(res).unwrap_or_default())
+                }
                 Err(e) => Err(json!({"code": e.code, "message": e.message, "data": e.data})),
             }
         }
