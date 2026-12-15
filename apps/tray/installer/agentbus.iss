@@ -15,7 +15,7 @@
 #define MyAppName "AgentBus"
 #define MyAppVersion "0.2.0"
 #define MyAppPublisher "AgentBus"
-#define MyAppURL "https://github.com/agentbus/agentbus"
+#define MyAppURL "https://github.com/ThinTake/a2g"
 
 [Setup]
 AppId={{3F2A9B1C-7D4E-4A6B-8C2F-AgentBus01}}

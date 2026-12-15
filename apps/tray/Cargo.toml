@@ -6,7 +6,7 @@ resolver = "2"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
-repository = "https://github.com/agentbus/agentbus"
+repository = "https://github.com/ThinTake/a2g"
 description = "AgentBus tray supervisor — ambient desktop companion for abusd"
 
 [workspace.dependencies]
