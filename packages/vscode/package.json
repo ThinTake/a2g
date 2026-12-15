@@ -4,7 +4,7 @@
   "description": "Agent-to-GUI (A2G) protocol bridge for Visual Studio Code",
   "version": "0.3.0",
   "publisher": "agentbus",
-  "license": "Apache-2.0",
+  "license": "AGPL-3.0-only",
   "engines": {
     "vscode": "^1.85.0"
   },

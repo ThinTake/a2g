@@ -2,6 +2,7 @@
   "name": "@agentbus/core",
   "version": "0.3.0-alpha.1",
   "description": "Framework-agnostic A2G client, RFC 6902 state sync, visual synchronizer",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",

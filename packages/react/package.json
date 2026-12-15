@@ -2,6 +2,7 @@
   "name": "@agentbus/react",
   "version": "0.3.0-alpha.1",
   "description": "Declarative React bindings over @agentbus/core",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
